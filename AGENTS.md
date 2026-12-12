@@ -28,3 +28,14 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules (The Analyst)
+
+- **Layers stay separate.** UI in `src/components/`, translations in `src/i18n/`, data processing in `src/data/` and `src/analysis/`, AI contracts in `src/services/ai/`. Why: the analysis engine and AI are built later without touching UI.
+- **All user-facing text comes from `src/i18n/translations.ts`** via `useLanguage().t`. Never hard-code copy or duplicate a page per language. Why: one dictionary keeps English and Arabic in step.
+- **Use logical CSS only** (`ms-`, `ps-`, `text-start`, `border-s`), never left/right utilities. Why: one layout serves LTR and RTL.
+- **Numbers come from deterministic TypeScript in `src/analysis/`;** AI only interprets verified results and receives the selected `language`. Why: no invented figures.
+- **AI calls run server-side only** (`createServerFn` + `*.server.ts`) behind the `InsightProvider` interface. Why: keys stay off the browser and providers stay swappable.
+- **No mock dashboards, fake metrics or simulated AI output.** Why: the product must never show misleading results.
+- **Page widths use `container-workspace` (900px) and `container-dashboard` (1440px)** from `src/styles.css`; spacing steps are 4/8/12/16/24px. Why: consistent, space-efficient layouts.
+- **No Python, external servers or extra databases.** Why: the app deploys on Lovable hosting as-is.
