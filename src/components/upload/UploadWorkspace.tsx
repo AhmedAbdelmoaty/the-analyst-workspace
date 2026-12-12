@@ -1,7 +1,10 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { analyzeSheet, type AnalysisResult, type ColumnKind } from "@/analysis/engine";
 import { validateDataFile, type FileRejectionReason } from "@/data/file-validation";
+import type { DataWorkbook } from "@/data/parse-file";
+import { DataParseError, type ParseErrorCode } from "@/data/sheet-validation";
 import { useLanguage } from "@/i18n/LanguageProvider";
 import type { TranslationKey } from "@/i18n/translations";
 
@@ -10,22 +13,75 @@ import { FileDropzone } from "./FileDropzone";
 const REJECTION_MESSAGES: Record<FileRejectionReason, TranslationKey> = {
   "unsupported-format": "error.unsupportedFormat",
   "empty-file": "error.emptyFile",
+  "file-too-large": "error.fileTooLarge",
+};
+const PARSE_MESSAGES: Record<ParseErrorCode, TranslationKey> = {
+  malformed: "error.parseMalformed",
+  empty: "error.parseEmpty",
+  headers: "error.parseHeaders",
+  limits: "error.parseLimits",
+  unsupported: "error.parseUnsupported",
+};
+const KINDS: ColumnKind[] = ["numeric", "categorical", "date", "text", "identifier"];
+const KIND_LABELS: Record<ColumnKind, TranslationKey> = {
+  numeric: "analysis.numeric",
+  categorical: "analysis.categorical",
+  date: "analysis.date",
+  text: "analysis.text",
+  identifier: "analysis.identifier",
 };
 
 export function UploadWorkspace() {
-  const { t } = useLanguage();
+  const { t, locale } = useLanguage();
   const [file, setFile] = useState<File | null>(null);
   // Stored as a reason, not text, so the message follows the selected language.
   const [rejection, setRejection] = useState<FileRejectionReason | null>(null);
+  const [workbook, setWorkbook] = useState<DataWorkbook | null>(null);
+  const [sheetIndex, setSheetIndex] = useState(0);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [error, setError] = useState<TranslationKey | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [overrides, setOverrides] = useState<Record<string, ColumnKind>>({});
+  const [confirmed, setConfirmed] = useState(false);
+  const number = (value: number) =>
+    new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+  const selectedSheet = workbook?.sheets[sheetIndex];
 
   const handleFileSelected = (candidate: File) => {
     const result = validateDataFile(candidate);
     if (result.ok) {
       setFile(candidate);
       setRejection(null);
+      setWorkbook(null);
+      setResult(null);
+      setError(null);
+      setOverrides({});
+      setConfirmed(false);
     } else {
       // A rejected file never replaces a valid one that is already selected.
       setRejection(result.reason);
+    }
+  };
+
+  const runAnalysis = async () => {
+    if (!file || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const { parseDataFile } = await import("@/data/parse-file");
+      const parsed = workbook ?? (await parseDataFile(file));
+      setWorkbook(parsed);
+      const sheet = parsed.sheets[sheetIndex];
+      if (!sheet) throw new DataParseError("empty");
+      setResult(analyzeSheet(sheet, overrides));
+      setConfirmed(false);
+    } catch (cause) {
+      setResult(null);
+      setError(
+        cause instanceof DataParseError ? PARSE_MESSAGES[cause.code] : "error.parseMalformed",
+      );
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -37,24 +93,223 @@ export function UploadWorkspace() {
         onFileRemoved={() => {
           setFile(null);
           setRejection(null);
+          setWorkbook(null);
+          setResult(null);
+          setError(null);
+          setOverrides({});
+          setConfirmed(false);
         }}
         errorMessage={rejection ? t(REJECTION_MESSAGES[rejection]) : null}
       />
 
       <div className="mt-4 flex flex-col gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:gap-3">
-        {/* Disabled until the analysis engine exists; no simulated results. */}
         <Button
           type="button"
-          disabled
+          disabled={!file || loading}
+          onClick={runAnalysis}
           aria-describedby="analysis-status"
           className="h-11 w-full px-4 sm:h-10 sm:w-auto"
         >
           {t("analysis.action")}
         </Button>
-        <p id="analysis-status" className="text-xs text-muted-foreground sm:text-sm">
-          {t("analysis.unavailable")}
+        <p id="analysis-status" role="status" className="text-xs text-muted-foreground sm:text-sm">
+          {loading ? t("analysis.loading") : null}
         </p>
       </div>
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          {t(error)}
+        </p>
+      )}
+      {workbook && workbook.sheets.length > 1 && (
+        <label className="mt-4 flex flex-col gap-2 text-sm font-medium">
+          {t("analysis.sheet")}
+          <select
+            className="h-10 rounded-md border border-input bg-background px-3"
+            value={sheetIndex}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setSheetIndex(next);
+              setOverrides({});
+              setConfirmed(false);
+              setResult(null);
+              setError(null);
+              try {
+                setResult(analyzeSheet(workbook.sheets[next]!));
+              } catch (cause) {
+                setError(
+                  cause instanceof DataParseError
+                    ? PARSE_MESSAGES[cause.code]
+                    : "error.parseMalformed",
+                );
+              }
+            }}
+          >
+            {workbook.sheets.map((sheet, index) => (
+              <option key={index} value={index}>
+                {sheet.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {selectedSheet && result && (
+        <div className="mt-4 flex flex-col gap-4 border-t border-border pt-4">
+          <section>
+            <h2 className="text-base font-semibold">{t("analysis.preview")}</h2>
+            <div className="mt-2 overflow-x-auto rounded-md border border-border">
+              <table className="w-full text-start text-xs">
+                <thead className="bg-muted">
+                  <tr>
+                    {result.columns.map((column) => (
+                      <th
+                        key={column.name}
+                        scope="col"
+                        className="whitespace-nowrap px-3 py-2 text-start"
+                      >
+                        {column.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedSheet.rows.slice(1, 6).map((row, index) => (
+                    <tr key={index} className="border-t border-border">
+                      {result.columns.map((column, i) => (
+                        <td key={column.name} dir="auto" className="max-w-48 truncate px-3 py-2">
+                          {row[i] instanceof Date
+                            ? row[i].toISOString().slice(0, 10)
+                            : String(row[i] ?? t("analysis.blank"))}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section>
+            <h2 className="text-base font-semibold">{t("analysis.summary")}</h2>
+            <dl className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+              {(
+                [
+                  ["analysis.rows", result.profile.rowCount],
+                  ["analysis.columns", result.profile.columnCount],
+                  ["analysis.duplicates", result.quality.duplicateRows],
+                  ["analysis.missing", result.quality.missingCells],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="rounded-md bg-muted p-3">
+                  <dt className="text-muted-foreground">{t(label)}</dt>
+                  <dd className="font-semibold">{number(value)}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+          <section>
+            <h2 className="text-base font-semibold">{t("analysis.quality")}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {result.quality.findings.length
+                ? result.quality.findings
+                    .map((finding) =>
+                      t(
+                        finding === "ambiguous"
+                          ? "analysis.ambiguous"
+                          : finding === "inconsistent"
+                            ? "analysis.inconsistent"
+                            : finding === "duplicates"
+                              ? "analysis.duplicates"
+                              : "analysis.missing",
+                      ),
+                    )
+                    .join(" · ")
+                : t("analysis.noIssues")}
+            </p>
+          </section>
+          <section>
+            <h2 className="text-base font-semibold">{t("analysis.classifications")}</h2>
+            <p className="text-xs text-muted-foreground">{t("analysis.reviewHint")}</p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              {result.columns.map((column) => (
+                <label
+                  key={column.name}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border p-2 text-sm"
+                >
+                  <span className="min-w-0 truncate" dir="auto">
+                    {column.name}
+                    {column.ambiguous ? " *" : ""}
+                  </span>
+                  <select
+                    className="h-9 rounded-md border border-input bg-background px-2"
+                    value={column.kind}
+                    onChange={(event) => {
+                      const next = {
+                        ...overrides,
+                        [column.name]: event.target.value as ColumnKind,
+                      };
+                      setOverrides(next);
+                      setConfirmed(false);
+                      setResult(analyzeSheet(selectedSheet, next));
+                    }}
+                  >
+                    {KINDS.map((kind) => (
+                      <option key={kind} value={kind}>
+                        {t(KIND_LABELS[kind])}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <div className="mt-3 flex items-center gap-3">
+              <Button type="button" variant="outline" onClick={() => setConfirmed(true)}>
+                {t("analysis.confirmTypes")}
+              </Button>
+              {confirmed && (
+                <span className="text-sm text-muted-foreground">
+                  {t("analysis.typesConfirmed")}
+                </span>
+              )}
+            </div>
+          </section>
+          <section>
+            <h2 className="text-base font-semibold">{t("analysis.metrics")}</h2>
+            {result.numeric.length ? (
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {result.numeric.map((metric) => (
+                  <div key={metric.column} className="rounded-md border border-border p-3 text-sm">
+                    <h3 className="font-medium" dir="auto">
+                      {metric.column}
+                    </h3>
+                    <p>
+                      {t("analysis.count")}: {number(metric.count)} · {t("analysis.average")}:{" "}
+                      {number(metric.average)}
+                    </p>
+                    <p>
+                      {t("analysis.median")}: {number(metric.median)} · {t("analysis.min")}:{" "}
+                      {number(metric.min)} · {t("analysis.max")}: {number(metric.max)}
+                    </p>
+                    {metric.sum !== null && (
+                      <p>
+                        {t("analysis.sum")}: {number(metric.sum)}
+                      </p>
+                    )}
+                    <p>
+                      {t("analysis.stddev")}:{" "}
+                      {metric.standardDeviation === null
+                        ? t("analysis.blank")
+                        : number(metric.standardDeviation)}{" "}
+                      · {t("analysis.outliers")}: {number(metric.outliers)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-1 text-sm text-muted-foreground">{t("analysis.noMeasures")}</p>
+            )}
+          </section>
+        </div>
+      )}
     </section>
   );
 }

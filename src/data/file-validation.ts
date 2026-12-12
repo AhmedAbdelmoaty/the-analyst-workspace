@@ -9,11 +9,14 @@ export type SupportedExtension = (typeof SUPPORTED_FORMATS)[number]["extension"]
 /** Value for the native file input's `accept` attribute. */
 export const FILE_INPUT_ACCEPT = SUPPORTED_FORMATS.map((f) => `.${f.extension}`).join(",");
 
-export type FileRejectionReason = "unsupported-format" | "empty-file";
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_ROWS = 10_000;
+export const MAX_COLUMNS = 50;
+
+export type FileRejectionReason = "unsupported-format" | "empty-file" | "file-too-large";
 
 export type FileValidationResult =
-  | { ok: true; extension: SupportedExtension }
-  | { ok: false; reason: FileRejectionReason };
+  { ok: true; extension: SupportedExtension } | { ok: false; reason: FileRejectionReason };
 
 export function getFileExtension(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
@@ -26,6 +29,7 @@ export function validateDataFile(file: { name: string; size: number }): FileVali
   const match = SUPPORTED_FORMATS.find((f) => f.extension === extension);
   if (!match) return { ok: false, reason: "unsupported-format" };
   if (file.size === 0) return { ok: false, reason: "empty-file" };
+  if (file.size > MAX_FILE_BYTES) return { ok: false, reason: "file-too-large" };
   return { ok: true, extension: match.extension };
 }
 

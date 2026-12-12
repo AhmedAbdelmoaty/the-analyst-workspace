@@ -1,10 +1,5 @@
 import type { Language } from "@/i18n/config";
 
-/**
- * Contract for the future server-side AI integration. Types only: no provider
- * is wired up yet. Implementations belong in server-only modules
- * (`*.server.ts`, called from `createServerFn`) so keys never reach the browser.
- */
 export type AiProviderId = "groq";
 
 export interface InsightRequest<TResults = unknown> {
@@ -16,5 +11,16 @@ export interface InsightRequest<TResults = unknown> {
 
 export interface InsightProvider<TResults = unknown, TInsights = unknown> {
   id: AiProviderId;
-  generateInsights: (request: InsightRequest<TResults>) => Promise<TInsights>;
+  generateInsights: (request: StructuredInsightRequest<TResults, TInsights>) => Promise<TInsights>;
+}
+
+export interface StructuredInsightRequest<TResults, TInsights> extends InsightRequest<TResults> {
+  /** Trusted server-authored instructions; never forward raw browser instructions. */
+  instructions: string;
+  schemaName: string;
+  jsonSchema: Record<string, unknown>;
+  /** Validate the parsed JSON against the same schema before returning it. */
+  validate: (value: unknown) => TInsights;
+  reasoningEffort?: "low" | "medium";
+  signal?: AbortSignal;
 }
