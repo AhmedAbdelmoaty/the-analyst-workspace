@@ -7,6 +7,14 @@ export type NumberFormat = "decimal_dot" | "decimal_comma" | "thousands_comma" |
 export type DateFormat = "dmy" | "mdy";
 export type MeasureSemantics =
   "additive" | "nonadditive" | "unit_price" | "percentage" | "ratio" | "count";
+export interface AggregateDerivedSpec {
+  name: string;
+  level: "aggregate";
+  scale: "none" | "percent";
+  operation: "divide" | "add" | "subtract";
+  left: string;
+  right: string;
+}
 export interface AnalysisOptions {
   semantics?: Record<string, MeasureSemantics>;
   numberFormats?: Record<string, NumberFormat>;
@@ -18,6 +26,7 @@ export interface AnalysisOptions {
   dateFilter?: { column: string; from?: string; to?: string };
   context?: string;
   objective?: string;
+  aggregateDerived?: AggregateDerivedSpec;
 }
 export interface ColumnProfile {
   name: string;
@@ -107,6 +116,7 @@ export interface AnalysisResult {
     values: SegmentChange[];
     evidenceId: string;
   }[];
+  derivedKpis: { name: string; value: number; method: string; evidenceId: string; rowsUsed: number }[];
   suggestedKpis: { label: string; value: number; evidenceId: string }[];
   charts: {
     kind: "category" | "trend";
@@ -124,6 +134,7 @@ export interface AnalysisResult {
     trends: TrendSummary[];
     correlations: CorrelationSummary[];
     segmentChanges: AnalysisResult["segmentChanges"];
+    derivedKpis: AnalysisResult["derivedKpis"];
     evidence: Evidence[];
     context?: string;
     objective?: string;
@@ -566,6 +577,33 @@ export function analyzeSheet(
           ),
         });
     }
+  const derivedKpis: AnalysisResult["derivedKpis"] = [];
+  const derived = options.aggregateDerived;
+  if (derived) {
+    const leftIndex = headers.indexOf(derived.left), rightIndex = headers.indexOf(derived.right);
+    if (leftIndex >= 0 && rightIndex >= 0) {
+      let leftTotal = 0, rightTotal = 0, used = 0;
+      for (const row of rows) {
+        const left = numberAt(row[leftIndex] ?? null, derived.left);
+        const right = numberAt(row[rightIndex] ?? null, derived.right);
+        if (left === null || right === null) continue;
+        leftTotal += left;
+        rightTotal += right;
+        used++;
+      }
+      if (used) {
+        const raw = derived.operation === "divide"
+          ? rightTotal === 0 ? null : leftTotal / rightTotal
+          : derived.operation === "add" ? leftTotal + rightTotal : leftTotal - rightTotal;
+        const value = raw === null ? null : raw * (derived.scale === "percent" ? 100 : 1);
+        if (value !== null && Number.isFinite(value) && Math.abs(value) <= 1e12)
+          derivedKpis.push({ name: derived.name, value,
+            method: `paired_aggregate_${derived.operation}_${derived.scale}`,
+            evidenceId: addEvidence(`paired_aggregate_${derived.operation}_${derived.scale}`, [derived.left, derived.right], used),
+            rowsUsed: used });
+      }
+    }
+  }
   const countId = addEvidence("row_count", [], rows.length);
   const suggestedKpis = [
     { label: "rows", value: rows.length, evidenceId: countId },
@@ -588,6 +626,7 @@ export function analyzeSheet(
     trends,
     correlations,
     segmentChanges,
+    derivedKpis,
     suggestedKpis,
     charts: [
       ...categories.map((c) => ({
@@ -613,6 +652,7 @@ export function analyzeSheet(
       trends,
       correlations,
       segmentChanges,
+      derivedKpis,
       evidence,
       ...(options.context ? { context: options.context } : {}),
       ...(options.objective ? { objective: options.objective } : {}),
@@ -639,6 +679,7 @@ export function buildAiPayload(
     ...result.trends.slice(0, 2).map((t) => t.evidenceId),
     ...result.segmentChanges.slice(0, 2).map((c) => c.evidenceId),
     ...result.correlations.slice(0, 6).map((c) => c.evidenceId),
+    ...result.derivedKpis.map((c) => c.evidenceId),
   ]);
   const payload = {
     structure: { ...result.profile, sheet: "Sheet" },
@@ -671,6 +712,7 @@ export function buildAiPayload(
       })),
     })),
     correlations: result.correlations.slice(0, 6),
+    derivedKpis: result.derivedKpis,
     evidence: result.evidence.filter((entry) => chosenIds.has(entry.id)).slice(0, 30),
     ...(result.evidencePackage.context ? { context: result.evidencePackage.context.slice(0, 500) } : {}),
     ...(result.evidencePackage.objective ? { objective: result.evidencePackage.objective.slice(0, 500) } : {}),

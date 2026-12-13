@@ -79,6 +79,7 @@ const en = {
   "dashboard.trendObserved": "Monthly trend · observed rows",
   "dashboard.distribution": "Distribution",
   "dashboard.correlations": "Correlations",
+  "dashboard.change": "Change",
   "dashboard.methodology": "Methodology",
   "dashboard.blankExcluded": "Blank rows excluded",
   "dashboard.filteredExcluded": "Rows excluded by filters",
@@ -105,6 +106,7 @@ const en = {
   "ai.consent":
     "Send bounded column metadata, computed results, and any context or objective you enter to Groq for a plan and insights. No raw rows or identifiers are sent.",
   "ai.demoToken": "Local demo access token",
+  "ai.demoUnavailable": "AI requires a valid local demo token. Deterministic results are shown.",
   "ai.unavailable":
     "AI is unavailable or the plan could not be validated. Showing deterministic results.",
   "ai.insights": "AI insights",
@@ -205,6 +207,7 @@ const ar: Dictionary = {
   "dashboard.trendObserved": "الاتجاه الشهري · الصفوف المرصودة",
   "dashboard.distribution": "التوزيع",
   "dashboard.correlations": "الارتباطات",
+  "dashboard.change": "التغير",
   "dashboard.methodology": "المنهجية",
   "dashboard.blankExcluded": "الصفوف الفارغة المستبعدة",
   "dashboard.filteredExcluded": "الصفوف المستبعدة بالتصفية",
@@ -230,6 +233,7 @@ const ar: Dictionary = {
   "ai.consent":
     "أوافق على إرسال بيانات الأعمدة الموجزة والنتائج المحسوبة وأي سياق أو هدف أدخله إلى Groq لإعداد خطة ورؤى. لا تُرسل الصفوف الأصلية أو المعرفات.",
   "ai.demoToken": "رمز الوصول للتجربة المحلية",
+  "ai.demoUnavailable": "يتطلب الذكاء الاصطناعي رمز تجربة محلياً صالحاً. تُعرض النتائج الحسابية.",
   "ai.unavailable":
     "خدمة الذكاء الاصطناعي غير متاحة أو تعذر التحقق من الخطة. تُعرض النتائج الحسابية.",
   "ai.insights": "رؤى الذكاء الاصطناعي",

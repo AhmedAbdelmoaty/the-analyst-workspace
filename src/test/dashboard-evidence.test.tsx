@@ -56,7 +56,7 @@ it("shows the execution snapshot and hides insights after a filter changes", () 
           findings: [
             {
               evidenceId: findingId,
-              statement: "A pattern is visible",
+              observation: "distribution",
               hypothesis: null,
               nextStep: "Investigate",
             },
@@ -64,7 +64,7 @@ it("shows the execution snapshot and hides insights after a filter changes", () 
           limitations: [],
         }}
         insightsLanguage="en"
-        aiIssue={false}
+        aiIssue={null}
       />
     </LanguageProvider>,
   );

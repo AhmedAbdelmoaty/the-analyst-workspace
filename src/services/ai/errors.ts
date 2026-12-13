@@ -37,3 +37,9 @@ export class AiServiceError extends Error {
 export function getAiErrorMessage(error: unknown, language: Language): string {
   return translate(language, keys[error instanceof AiServiceError ? error.code : "provider_error"]);
 }
+
+export function aiErrorKey(error: unknown): TranslationKey {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "AI_DEMO_UNAVAILABLE") return "ai.demoUnavailable";
+  return message in keys ? keys[message as AiErrorCode] : "ai.unavailable";
+}

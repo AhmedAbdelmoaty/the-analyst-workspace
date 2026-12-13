@@ -27,7 +27,7 @@ it("calculates sales revenue from matching row quantities and unit prices", () =
   ] };
   const profile = analyzeSheet(sheet);
   const choice = plan({ domain: "Sales", measure: null, dimension: "Region", aggregation: "sum", derived: {
-    name: "Revenue", operation: "multiply", left: "Quantity", right: "Unit Price",
+    name: "Revenue", level: "row", scale: "none", operation: "multiply", left: "Quantity", right: "Unit Price",
   }, visualizations: ["category", "trend", "distribution"] });
   const { sheet: calculated, result } = executePlan(sheet, choice, profile);
   expect(result.numeric.find((n) => n.column === "Revenue")?.sum).toBe(90);
@@ -89,4 +89,24 @@ it("keeps quality exclusions and AI evidence free of category labels", () => {
   expect(payload).not.toContain("Secret group");
   expect(payload).not.toContain("0123456789");
   expect(payload).not.toContain("Private file");
+});
+
+it("calculates margin from compatible aggregate totals and recomputes for filters", () => {
+  const sheet = { name: "Finance", rows: [
+    ["Revenue USD", "Profit USD", "Region"],
+    [100, 20, "North"], [200, 80, "South"], [0, 0, "North"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  expect(profile.columns.find((c) => c.name === "Revenue USD")?.semantics).toBe("additive");
+  const choice = plan({ domain: "Finance", aggregation: "average", derived: {
+    name: "Profit margin", level: "aggregate", scale: "percent", operation: "divide",
+    left: "Profit USD", right: "Revenue USD",
+  } });
+  const { result } = executePlan(sheet, choice, profile);
+  expect(result.derivedKpis[0]?.value).toBeCloseTo(33.3333333333);
+  expect(result.derivedKpis[0]?.rowsUsed).toBe(3);
+  const filtered = analyzeSheet(sheet, {}, { aggregateDerived: { ...choice.derived!, level: "aggregate", operation: "divide" },
+    categoryFilter: { column: "Region", value: "North" } });
+  expect(filtered.derivedKpis[0]?.value).toBe(20);
+  expect(() => validatePlan({ ...choice, visualizations: ["trend"] }, profile)).toThrow();
 });

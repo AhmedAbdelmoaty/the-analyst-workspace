@@ -78,7 +78,7 @@ export function AnalyticsDashboard({
   initialPlan: AnalyticalPlan | null;
   initialInsights: AiInterpretation | null;
   insightsLanguage: "en" | "ar";
-  aiIssue: boolean;
+  aiIssue: TranslationKey | null;
   onRefine: () => void;
 }) {
   const { t, locale, language } = useLanguage();
@@ -86,13 +86,15 @@ export function AnalyticsDashboard({
   const [numberFormats, setNumberFormats] = useState<Record<string, NumberFormat>>({});
   const [dateFormats, setDateFormats] = useState<Record<string, DateFormat>>({});
   const [semanticsOverride, setSemantics] = useState<Record<string, MeasureSemantics>>(
-    initialPlan?.derived
+    initialPlan?.derived?.level === "row"
       ? { [initialPlan.derived.name]: initialResult.columns.find((c) => c.name === initialPlan.derived?.name)?.semantics ?? "nonadditive" }
       : initialPlan?.measure && initialPlan.semantics
         ? { [initialPlan.measure]: initialPlan.semantics }
         : {},
   );
-  const [measure, setMeasure] = useState(initialPlan?.derived?.name ?? initialPlan?.measure ?? "");
+  const initialMeasure = initialPlan?.derived?.level === "aggregate"
+    ? initialPlan.derived.left : initialPlan?.derived?.name ?? initialPlan?.measure ?? "";
+  const [measure, setMeasure] = useState(initialMeasure);
   const [dimension, setDimension] = useState(initialPlan?.dimension ?? "");
   const [aggregation, setAggregation] = useState<Aggregation>(initialPlan?.aggregation ?? "count");
   const [categoryValue, setCategoryValue] = useState("");
@@ -120,7 +122,7 @@ export function AnalyticsDashboard({
   const selectedDimension = categories.find((column) => column.name === dimension) ?? categories[0];
   const dateName = dates[0]?.name;
   const settingsChanged =
-    measure !== (initialPlan?.derived?.name ?? initialPlan?.measure ?? "") ||
+    measure !== initialMeasure ||
     dimension !== (initialPlan?.dimension ?? "") ||
     aggregation !== (initialPlan?.aggregation ?? "count") ||
     !!categoryValue ||
@@ -133,7 +135,7 @@ export function AnalyticsDashboard({
     objective !== (initialResult.evidencePackage.objective ?? "") ||
     JSON.stringify(semanticsOverride) !==
       JSON.stringify(
-        initialPlan?.derived
+        initialPlan?.derived?.level === "row"
           ? { [initialPlan.derived.name]: initialResult.columns.find((c) => c.name === initialPlan.derived?.name)?.semantics ?? "nonadditive" }
           : initialPlan?.measure && initialPlan.semantics
             ? { [initialPlan.measure]: initialPlan.semantics }
@@ -149,6 +151,14 @@ export function AnalyticsDashboard({
             ...(selectedMeasure ? { measure: selectedMeasure.name } : {}),
             ...(selectedDimension ? { dimension: selectedDimension.name } : {}),
             aggregation,
+            ...(initialPlan?.derived?.level === "aggregate" &&
+              !kindsOverride[initialPlan.derived.left] && !kindsOverride[initialPlan.derived.right] &&
+              !semanticsOverride[initialPlan.derived.left] && !semanticsOverride[initialPlan.derived.right] &&
+              !numberFormats[initialPlan.derived.left] && !numberFormats[initialPlan.derived.right]
+              ? { aggregateDerived: { ...initialPlan.derived,
+                  level: "aggregate" as const,
+                  operation: initialPlan.derived.operation as "divide" | "add" | "subtract" } }
+              : {}),
             ...(categoryValue && selectedDimension
               ? { categoryFilter: { column: selectedDimension.name, value: categoryValue } }
               : {}),
@@ -202,6 +212,8 @@ export function AnalyticsDashboard({
     const values = chosen.flatMap(({ measure: name, aggregation: method }) => {
       if (method === "count" && !name)
         return [{ label: t("analysis.rows"), value: result.profile.rowCount }];
+      const aggregate = result.derivedKpis.find((entry) => entry.name === name);
+      if (aggregate) return [{ label: `${aggregate.name}${aggregate.method.endsWith("percent") ? " (%)" : ""}`, value: aggregate.value }];
       const item = result.numeric.find((entry) => entry.column === name);
       if (!item) return [];
       const value = method === "sum" ? item.sum : method === "count" ? item.count : item.average;
@@ -368,7 +380,7 @@ export function AnalyticsDashboard({
       )}
       {aiIssue && (
         <p role="status" className="text-sm text-muted-foreground">
-          {t("ai.unavailable")}
+          {t(aiIssue)}
         </p>
       )}
       {insightsStale && (
@@ -392,9 +404,22 @@ export function AnalyticsDashboard({
                 (c) => c.evidenceId === finding.evidenceId,
               );
               const trendEvidence = result.trends.find((c) => c.evidenceId === finding.evidenceId);
+              const correlationEvidence = result.correlations.find((c) => c.evidenceId === finding.evidenceId);
+              const segmentEvidence = result.segmentChanges.find((c) => c.evidenceId === finding.evidenceId);
+              const derivedEvidence = result.derivedKpis.find((c) => c.evidenceId === finding.evidenceId);
+              const leader = categoryEvidence?.values[0];
+              const latest = trendEvidence?.periods.at(-1);
+              const changed = segmentEvidence?.values[0];
               return (
                 <div key={index} className="rounded-md border border-border p-3 text-sm">
-                  <p className="font-medium">{finding.statement}</p>
+                  <p className="font-medium">
+                    {numericEvidence && `${numericEvidence.column} · ${t("analysis.average")}: ${format(numericEvidence.average)}`}
+                    {leader && `${categoryEvidence?.column}: ${leader.category} · ${format(leader.value)}`}
+                    {latest && `${trendEvidence?.measure} · ${latest.period}: ${format(latest.value)}`}
+                    {correlationEvidence && `${correlationEvidence.x} ↔ ${correlationEvidence.y}: ${format(correlationEvidence.coefficient)}`}
+                    {changed && `${changed.category} · ${t("dashboard.change")}: ${format(changed.change)}`}
+                    {derivedEvidence && `${derivedEvidence.name}: ${format(derivedEvidence.value)}${derivedEvidence.method.endsWith("percent") ? "%" : ""}`}
+                  </p>
                   {numericEvidence && (
                     <p className="mt-1 text-xs text-muted-foreground">
                       {numericEvidence.column}: {t("analysis.average")}{" "}
@@ -409,8 +434,7 @@ export function AnalyticsDashboard({
                   )}
                   {trendEvidence && (
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {trendEvidence.measure}: {trendEvidence.periods.at(-1)?.period} ·{" "}
-                      {format(trendEvidence.periods.at(-1)?.value ?? 0)}
+                      {t("dashboard.change")}: {latest?.change == null ? t("analysis.blank") : format(latest.change)}
                     </p>
                   )}
                   {finding.hypothesis && (

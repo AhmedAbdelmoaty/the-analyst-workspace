@@ -13,6 +13,7 @@ import { validateDataFile, type FileRejectionReason } from "@/data/file-validati
 import type { DataSheet, DataWorkbook } from "@/data/parse-file";
 import { planAnalysis, interpretAnalysis } from "@/services/ai/workflow.functions";
 import type { AiInterpretation } from "@/services/ai/workflow.server";
+import { aiErrorKey } from "@/services/ai/errors";
 import { DataParseError, type ParseErrorCode } from "@/data/sheet-validation";
 import { useLanguage } from "@/i18n/LanguageProvider";
 import type { TranslationKey } from "@/i18n/translations";
@@ -57,7 +58,7 @@ export function UploadWorkspace() {
   const [objective, setObjective] = useState("");
   const [demoToken, setDemoToken] = useState("");
   const [consent, setConsent] = useState(false);
-  const [aiIssue, setAiIssue] = useState(false);
+  const [aiIssue, setAiIssue] = useState<TranslationKey | null>(null);
   const [plan, setPlan] = useState<AnalyticalPlan | null>(null);
   const [insights, setInsights] = useState<AiInterpretation | null>(null);
   const [activeSheet, setActiveSheet] = useState<DataSheet | null>(null);
@@ -85,7 +86,7 @@ export function UploadWorkspace() {
       setPlan(null);
       setInsights(null);
       setActiveSheet(null);
-      setAiIssue(false);
+      setAiIssue(null);
       setConsent(false);
       setDemoToken("");
       setContext("");
@@ -136,7 +137,9 @@ export function UploadWorkspace() {
             statistics: base.numeric.slice(0, 12).map((n) => ({
               column: n.column,
               count: n.count,
+              sum: n.sum,
               average: n.average,
+              median: n.median,
               min: n.min,
               max: n.max,
             })),
@@ -161,11 +164,11 @@ export function UploadWorkspace() {
             });
             if (currentRequest !== requestId.current) return;
           }
-        } catch {
+        } catch (cause) {
           if (currentRequest !== requestId.current) return;
-          setAiIssue(true);
+          setAiIssue(aiErrorKey(cause));
         }
-      } else if (consent) setAiIssue(true);
+      } else if (consent) setAiIssue("ai.demoUnavailable");
       if (currentRequest !== requestId.current) return;
       setPlan(nextPlan);
       setInsights(nextInsights);
@@ -208,19 +211,14 @@ export function UploadWorkspace() {
         sheetIndex={sheetIndex}
         onSheet={(next) => {
           setSheetIndex(next);
+          setOverrides({});
+          setConfirmed(false);
           setPlan(null);
           setInsights(null);
           setActiveSheet(null);
-          setAiIssue(false);
+          setAiIssue(null);
           setResult(null);
           setError(null);
-          try {
-            setResult(analyzeSheet(workbook!.sheets[next]!));
-          } catch (cause) {
-            setError(
-              cause instanceof DataParseError ? PARSE_MESSAGES[cause.code] : "error.parseMalformed",
-            );
-          }
         }}
         onReplace={() => {
           requestId.current++;
@@ -231,11 +229,17 @@ export function UploadWorkspace() {
           setResult(null);
           setError(null);
           setOverrides({});
+          setConfirmed(false);
+          setRejection(null);
+          setConsent(false);
+          setDemoToken("");
+          setContext("");
+          setObjective("");
           setLoading(false);
           setPlan(null);
           setInsights(null);
           setActiveSheet(null);
-          setAiIssue(false);
+          setAiIssue(null);
         }}
       />
     );
@@ -254,13 +258,17 @@ export function UploadWorkspace() {
           setPlan(null);
           setInsights(null);
           setActiveSheet(null);
-          setAiIssue(false);
+          setAiIssue(null);
           setRejection(null);
           setWorkbook(null);
           setResult(null);
           setError(null);
           setOverrides({});
           setConfirmed(false);
+          setConsent(false);
+          setDemoToken("");
+          setContext("");
+          setObjective("");
         }}
         errorMessage={rejection ? t(REJECTION_MESSAGES[rejection]) : null}
       />
@@ -338,17 +346,12 @@ export function UploadWorkspace() {
               setSheetIndex(next);
               setOverrides({});
               setConfirmed(false);
+              setPlan(null);
+              setInsights(null);
+              setActiveSheet(null);
+              setAiIssue(null);
               setResult(null);
               setError(null);
-              try {
-                setResult(analyzeSheet(workbook.sheets[next]!));
-              } catch (cause) {
-                setError(
-                  cause instanceof DataParseError
-                    ? PARSE_MESSAGES[cause.code]
-                    : "error.parseMalformed",
-                );
-              }
             }}
           >
             {workbook.sheets.map((sheet, index) => (

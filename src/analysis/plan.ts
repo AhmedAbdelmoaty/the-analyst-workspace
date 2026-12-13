@@ -20,6 +20,8 @@ export const planSchema = z.strictObject({
   derived: z
     .strictObject({
       name: z.string(),
+      level: z.enum(["row", "aggregate"]),
+      scale: z.enum(["none", "percent"]),
       operation: z.enum(["multiply", "divide", "add", "subtract"]),
       left: z.string(),
       right: z.string(),
@@ -55,11 +57,13 @@ export const planJsonSchema = {
           additionalProperties: false,
           properties: {
             name: { type: "string" },
+            level: { type: "string", enum: ["row", "aggregate"] },
+            scale: { type: "string", enum: ["none", "percent"] },
             operation: { type: "string", enum: ["multiply", "divide", "add", "subtract"] },
             left: { type: "string" },
             right: { type: "string" },
           },
-          required: ["name", "operation", "left", "right"],
+          required: ["name", "level", "scale", "operation", "left", "right"],
         },
         { type: "null" },
       ],
@@ -125,7 +129,7 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
   )
     throw new Error("Unit price cannot be summed");
   if (plan.derived) {
-    const { name, left, right, operation } = plan.derived;
+    const { name, left, right, operation, level, scale } = plan.derived;
     if (
       !name ||
       name.length > 60 ||
@@ -151,10 +155,25 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
       rightSemantic === "additive" &&
       !!unit(left) &&
       unit(left) === unit(right);
-    if (!validMultiply && !validDivide && !validSameUnit)
-      throw new Error("Incompatible derived metric");
-    if (operation === "divide" && plan.aggregation === "sum")
-      throw new Error("Row-level ratios cannot be summed");
+    if (level === "row") {
+      if (!validMultiply && !validDivide && !validSameUnit)
+        throw new Error("Incompatible derived metric");
+      if (operation === "divide" && plan.aggregation === "sum")
+        throw new Error("Row-level ratios cannot be summed");
+      if (scale !== "none") throw new Error("Row-level scaling is unsupported");
+    } else {
+      const compatibleTotals = [leftSemantic, rightSemantic].every((s) => s === "additive" || s === "count");
+      const leftUnit = unit(left), rightUnit = unit(right);
+      const sameUnits = !!leftUnit && leftUnit === rightUnit;
+      const compatibleRatio = operation === "divide" && compatibleTotals &&
+        (leftSemantic === "count" && rightSemantic === "count" ||
+          leftSemantic === "additive" && rightSemantic === "count" && scale === "none" ||
+          leftSemantic === "additive" && rightSemantic === "additive" && sameUnits);
+      const compatibleDifference = (operation === "add" || operation === "subtract") &&
+        leftSemantic === "additive" && rightSemantic === "additive" && sameUnits && scale === "none";
+      if (!compatibleRatio && !compatibleDifference) throw new Error("Incompatible aggregate metric");
+      if (plan.visualizations.length) throw new Error("Aggregate KPI has no validated chart series");
+    }
   }
   const seen = new Set<string>();
   for (const indicator of plan.indicators) {
@@ -193,9 +212,9 @@ export function executePlan(
     if (column?.semantics) semantics[indicator.measure] = column.semantics;
   }
   let measure = validated.measure ?? undefined;
-  if (validated.derived) {
+  if (validated.derived?.level === "row") {
     const { name, left, right, operation } = validated.derived;
-    const headers = sheet.rows[0] ?? [];
+    const headers = (sheet.rows[0] ?? []).map((value) => String(value ?? "").trim());
     const leftIndex = headers.indexOf(left),
       rightIndex = headers.indexOf(right);
     target = {
@@ -235,6 +254,11 @@ export function executePlan(
       ...(measure ? { measure } : {}),
       ...(validated.dimension ? { dimension: validated.dimension } : {}),
       aggregation: validated.aggregation,
+      ...(validated.derived?.level === "aggregate" ? { aggregateDerived: {
+        ...validated.derived,
+        level: "aggregate" as const,
+        operation: validated.derived.operation as "divide" | "add" | "subtract",
+      } } : {}),
       ...(context ? { context: context.slice(0, 500) } : {}),
       ...(objective ? { objective: objective.slice(0, 500) } : {}),
     },
