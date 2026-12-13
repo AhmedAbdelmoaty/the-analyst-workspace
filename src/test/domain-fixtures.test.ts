@@ -183,6 +183,8 @@ it("calculates margin from compatible aggregate totals and recomputes for filter
     categoryFilter: { column: "Region", value: "North" } });
   expect(filtered.derivedKpis[0]?.value).toBe(20);
   expect(() => validatePlan({ ...choice, visualizations: ["trend"] }, profile)).toThrow();
+  expect(() => validatePlan({ ...choice, measure: "Profit USD", semantics: "nonadditive",
+    aggregation: "sum", visualizations: ["category"], dimension: "Region" }, profile)).toThrow();
   expect(validatePlan({ ...choice, measure: "Revenue USD", semantics: "additive",
     aggregation: "sum", dimension: "Region", visualizations: ["category"] }, profile).visualizations).toEqual(["category"]);
   const profit = executePlan(sheet, { ...choice, derived: { ...choice.derived!,

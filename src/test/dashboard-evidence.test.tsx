@@ -85,7 +85,7 @@ it("renders a local derived total and updates it with the category filter", () =
   const executed = executePlan(sheet, plan, profile);
   render(
     <LanguageProvider>
-      <AnalyticsDashboard sheet={executed.sheet} initialResult={executed.result}
+      <AnalyticsDashboard sheet={executed.sheet} sourceSheet={sheet} initialResult={executed.result}
         fileName="orders.csv" sheetNames={["Orders"]} sheetIndex={0} onSheet={() => {}}
         onReplace={() => {}} onRefine={() => {}} initialPlan={plan}
         initialInsights={null} insightsLanguage="en" aiIssue={null} />
@@ -96,6 +96,12 @@ it("renders a local derived total and updates it with the category filter", () =
   fireEvent.change(screen.getByLabelText("Category filter"), { target: { value: "A" } });
   expect(kpi?.textContent).toContain("10");
   expect(kpi?.textContent).not.toContain("31");
+  const classification = screen.getByText("Column classifications").closest("details");
+  const quantityKind = classification?.querySelector("select");
+  expect(quantityKind).not.toBeNull();
+  fireEvent.change(quantityKind!, { target: { value: "identifier" } });
+  expect(screen.queryByText("Quantity × Unit Price · Sum")).not.toBeInTheDocument();
+  expect(sheet.rows[1]?.[0]).toBe(2);
 });
 
 it("keeps a validated aggregate margin KPI when the dashboard is filtered", () => {
@@ -121,4 +127,17 @@ it("keeps a validated aggregate margin KPI when the dashboard is filtered", () =
   expect(kpi?.textContent).toContain("33.33");
   fireEvent.change(screen.getByLabelText("Category filter"), { target: { value: "North" } });
   expect(kpi?.textContent).toContain("20");
+});
+
+it("offers reanalysis after a localized AI failure", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const sheet = { name: "Data", rows: [["Value"], [1], [2]] };
+  const onRefine = vi.fn();
+  render(<LanguageProvider><AnalyticsDashboard sheet={sheet} initialResult={analyzeSheet(sheet)}
+    fileName="data.csv" sheetNames={["Data"]} sheetIndex={0} onSheet={() => {}}
+    onReplace={() => {}} onRefine={onRefine} initialPlan={null} initialInsights={null}
+    insightsLanguage="en" aiIssue="error.aiRateLimit" /></LanguageProvider>);
+  expect(screen.getByText("AI is busy. Please try again shortly.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Add context and analyze again" }));
+  expect(onRefine).toHaveBeenCalledOnce();
 });

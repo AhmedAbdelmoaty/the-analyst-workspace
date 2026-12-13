@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { analyzeSheet, safeNumber, safeDate } from "@/analysis/engine";
+import { analyzeSheet, safeNumber, safeDate, summarizeNumbers } from "@/analysis/engine";
 
 it("calculates verified measures while excluding identifiers", () => {
   const result = analyzeSheet(
@@ -98,4 +98,9 @@ it("resolves explicit locale formats without changing source cells", () => {
   );
   expect(result.numeric[0]?.sum).toBe(3234);
   expect(sheet.rows[1]?.[0]).toBe("1,234");
+});
+
+it("does not claim IQR outliers when spread is zero or observations are insufficient", () => {
+  expect(summarizeNumbers([0, 0, 0, 0, 10])).toMatchObject({ outliers: null, outlierMethod: "unavailable_zero_iqr" });
+  expect(summarizeNumbers([1, 2, 3])).toMatchObject({ outliers: null, outlierMethod: "insufficient" });
 });

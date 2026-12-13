@@ -104,6 +104,7 @@ export function UploadWorkspace() {
     setLoadingStage("analysis.loading");
     const currentRequest = ++requestId.current;
     setError(null);
+    setAiIssue(null);
     try {
       const { parseDataFile } = await import("@/data/parse-file");
       const parsed = workbook ?? (await parseDataFile(file));
@@ -201,6 +202,7 @@ export function UploadWorkspace() {
       <AnalyticsDashboard
         key={`${requestId.current}-${sheetIndex}`}
         sheet={activeSheet ?? selectedSheet}
+        sourceSheet={selectedSheet}
         initialResult={result}
         initialPlan={plan}
         initialInsights={insights}
@@ -518,7 +520,7 @@ export function UploadWorkspace() {
                       {metric.standardDeviation === null
                         ? t("analysis.blank")
                         : number(metric.standardDeviation)}{" "}
-                      · {t("analysis.outliers")}: {number(metric.outliers)}
+                      · {t("analysis.outliers")}: {metric.outliers === null ? t("analysis.blank") : number(metric.outliers)}
                     </p>
                   </div>
                 ))}

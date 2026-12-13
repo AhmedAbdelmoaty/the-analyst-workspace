@@ -50,7 +50,8 @@ export interface NumericSummary {
   max: number;
   standardDeviation: number | null;
   distribution: { min: number; q1: number; median: number; q3: number; max: number };
-  outliers: number;
+  outliers: number | null;
+  outlierMethod: "iqr" | "unavailable_zero_iqr" | "insufficient";
   evidenceId: string;
 }
 export interface CategorySummary {
@@ -254,7 +255,9 @@ export function summarizeNumbers(
         ? Math.sqrt(values.reduce((a, b) => a + (b - average) ** 2, 0) / (values.length - 1))
         : null,
     distribution: { min: sorted[0]!, q1, median: quantile(sorted, 0.5), q3, max: sorted.at(-1)! },
-    outliers: values.filter((v) => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr).length,
+    outliers: values.length < 4 || iqr === 0
+      ? null : values.filter((v) => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr).length,
+    outlierMethod: values.length < 4 ? "insufficient" : iqr === 0 ? "unavailable_zero_iqr" : "iqr",
   };
 }
 

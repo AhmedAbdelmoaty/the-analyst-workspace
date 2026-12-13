@@ -168,16 +168,12 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
     throw new Error("Unknown dimension");
   if (plan.aggregation !== "count" && !plan.measure && !plan.derived)
     throw new Error("Measure required");
-  if (plan.aggregation === "sum" && plan.semantics !== "additive" && !plan.derived)
-    throw new Error("Sum requires additive semantics");
-  if (plan.measure && plan.semantics === "additive" && byName.get(plan.measure)?.semantics !== "additive")
+  if (plan.aggregation === "sum" && plan.measure &&
+    (byName.get(plan.measure)?.semantics !== "additive" || plan.semantics !== "additive"))
     throw new Error("Unconfirmed additive measure");
-  if (
-    plan.aggregation === "sum" &&
-    !plan.derived &&
-    plan.measure &&
-    byName.get(plan.measure)?.semantics !== "additive"
-  )
+  if (plan.aggregation === "sum" && !plan.measure && !plan.derived)
+    throw new Error("Sum requires a measure");
+  if (plan.measure && plan.semantics === "additive" && byName.get(plan.measure)?.semantics !== "additive")
     throw new Error("Unconfirmed additive measure");
   if (
     plan.measure &&

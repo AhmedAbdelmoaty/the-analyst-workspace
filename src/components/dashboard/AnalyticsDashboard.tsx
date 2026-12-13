@@ -56,6 +56,7 @@ const semanticKeys: Record<MeasureSemantics, TranslationKey> = {
 
 export function AnalyticsDashboard({
   sheet,
+  sourceSheet,
   initialResult,
   fileName,
   sheetNames,
@@ -69,6 +70,7 @@ export function AnalyticsDashboard({
   onRefine,
 }: {
   sheet: DataSheet;
+  sourceSheet?: DataSheet;
   initialResult: AnalysisResult;
   fileName: string;
   sheetNames: string[];
@@ -106,6 +108,10 @@ export function AnalyticsDashboard({
   const [objectiveDraft, setObjectiveDraft] = useState(
     initialResult.evidencePackage.objective ?? "",
   );
+  const derivedInputsChanged = initialPlan?.derived?.level === "row" &&
+    [initialPlan.derived.left, initialPlan.derived.right].some((name) =>
+      !!kindsOverride[name] || !!semanticsOverride[name] || !!numberFormats[name] || !!dateFormats[name]);
+  const analysisSheet = derivedInputsChanged ? sourceSheet ?? sheet : sheet;
   const base = useMemo(
     () => {
       if (!Object.keys(kindsOverride).length && !Object.keys(numberFormats).length &&
@@ -113,18 +119,20 @@ export function AnalyticsDashboard({
         Object.entries(semanticsOverride).every(([name, value]) =>
           initialResult.columns.find((column) => column.name === name)?.semantics === value))
         return initialResult;
-      return analyzeSheet(sheet, kindsOverride, {
+      return analyzeSheet(analysisSheet, kindsOverride, {
         semantics: semanticsOverride,
         numberFormats,
         dateFormats,
       });
     },
-    [sheet, initialResult, kindsOverride, semanticsOverride, numberFormats, dateFormats],
+    [analysisSheet, initialResult, kindsOverride, semanticsOverride, numberFormats, dateFormats],
   );
   const categories = base.columns.filter((column) => column.kind === "categorical");
   const dates = base.columns.filter((column) => column.kind === "date");
   const numeric = base.columns.filter((column) => column.kind === "numeric");
   const selectedMeasure = numeric.find((column) => column.name === measure) ?? numeric[0];
+  const effectiveAggregation: Aggregation =
+    aggregation === "sum" && selectedMeasure?.semantics !== "additive" ? "average" : aggregation;
   const selectedDimension = categories.find((column) => column.name === dimension) ?? categories[0];
   const dateName = dates[0]?.name;
   const settingsChanged =
@@ -150,13 +158,13 @@ export function AnalyticsDashboard({
   const result = useMemo(
     () =>
       settingsChanged
-        ? analyzeSheet(sheet, kindsOverride, {
+        ? analyzeSheet(analysisSheet, kindsOverride, {
             semantics: semanticsOverride,
             numberFormats,
             dateFormats,
             ...(selectedMeasure ? { measure: selectedMeasure.name } : {}),
             ...(selectedDimension ? { dimension: selectedDimension.name } : {}),
-            aggregation,
+            aggregation: effectiveAggregation,
             ...(initialPlan?.derived?.level === "aggregate" &&
               !kindsOverride[initialPlan.derived.left] && !kindsOverride[initialPlan.derived.right] &&
               [initialPlan.derived.left, initialPlan.derived.right].every((name) =>
@@ -184,14 +192,14 @@ export function AnalyticsDashboard({
           })
         : initialResult,
     [
-      sheet,
+      analysisSheet,
       kindsOverride,
       semanticsOverride,
       numberFormats,
       dateFormats,
       selectedMeasure?.name,
       selectedDimension?.name,
-      aggregation,
+      effectiveAggregation,
       categoryValue,
       dateName,
       from,
@@ -213,12 +221,20 @@ export function AnalyticsDashboard({
   const kpis = (() => {
     const chosen = initialPlan
       ? [
-          ...(initialPlan.derived ? [{ measure: initialPlan.derived.name, aggregation: initialPlan.aggregation }] : []),
-          { measure: initialPlan.measure, aggregation: initialPlan.aggregation },
+          ...(initialPlan.derived?.level === "aggregate"
+            ? [{ measure: initialPlan.derived.name, aggregation: initialPlan.aggregation }]
+            : []),
+          ...(initialPlan.derived?.level === "aggregate" && !initialPlan.measure
+            ? [] : [{ measure: measure ? selectedMeasure?.name ?? null : null,
+                aggregation: effectiveAggregation }]),
           ...initialPlan.indicators,
         ]
       : result.numeric.slice(0, 3).map((item) => ({ measure: item.column, aggregation: item.sum === null ? "average" as const : "sum" as const }));
+    const seen = new Set<string>();
     const values = chosen.flatMap(({ measure: name, aggregation: method }) => {
+      const key = name ?? "__rows__";
+      if (seen.has(key)) return [];
+      seen.add(key);
       if (method === "count" && !name)
         return [{ label: t("analysis.rows"), value: result.profile.rowCount }];
       const aggregate = result.derivedKpis.find((entry) => entry.name === name);
@@ -233,7 +249,7 @@ export function AnalyticsDashboard({
   const categoryOptions = selectedDimension
     ? [
         ...new Set(
-          sheet.rows
+          analysisSheet.rows
             .slice(1)
             .map((row) =>
               String(
@@ -321,7 +337,7 @@ export function AnalyticsDashboard({
               {t("dashboard.aggregation")}
               <select
                 className={field}
-                value={aggregation}
+                value={effectiveAggregation}
                 onChange={(e) => setAggregation(e.target.value as Aggregation)}
               >
                 <option value="count">{t("analysis.count")}</option>
@@ -388,9 +404,12 @@ export function AnalyticsDashboard({
         </Panel>
       )}
       {aiIssue && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t(aiIssue)}
-        </p>
+        <Panel title={t("ai.insights")}>
+          <p role="status" className="text-sm text-muted-foreground">{t(aiIssue)}</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={onRefine}>
+            {t("ai.refine")}
+          </Button>
+        </Panel>
       )}
       {insightsStale && (
         <Panel title={t("ai.insights")}>
@@ -477,7 +496,7 @@ export function AnalyticsDashboard({
       <DashboardGrid layout="charts">
         {showChart("category") && category && category.values.length > 0 && (
           <Panel
-            title={`${category.column} · ${aggregation === "count" ? t("analysis.count") : (selectedMeasure?.name ?? "")}`}
+            title={`${category.column} · ${effectiveAggregation === "count" ? t("analysis.count") : `${selectedMeasure?.name ?? ""} · ${t(`analysis.${effectiveAggregation}`)}`}`}
           >
             <div className="h-56" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
@@ -526,10 +545,12 @@ export function AnalyticsDashboard({
               ].map(([label, value]) => (
                 <div key={String(label)}>
                   <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="font-medium">{format(Number(value))}</dd>
+                  <dd className="font-medium">{value === null ? t("analysis.blank") : format(Number(value))}</dd>
                 </div>
               ))}
             </dl>
+            {metric.outlierMethod !== "iqr" &&
+              <p className="mt-2 text-xs text-muted-foreground">{t("analysis.outlierUnavailable")}</p>}
           </Panel>
         )}
         {showChart("correlation") && result.correlations.length > 0 && (
@@ -681,7 +702,7 @@ export function AnalyticsDashboard({
               </tr>
             </thead>
             <tbody>
-              {sheet.rows.slice(1, 6).map((row, i) => (
+              {analysisSheet.rows.slice(1, 6).map((row, i) => (
                 <tr key={i} className="border-t">
                   {base.columns.map((c, j) => (
                     <td key={c.name} className="max-w-48 truncate px-2 py-1" dir="auto">
