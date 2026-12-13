@@ -125,6 +125,8 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
       unit(left) === unit(right);
     if (!validMultiply && !validDivide && !validSameUnit)
       throw new Error("Incompatible derived metric");
+    if (operation === "divide" && plan.aggregation === "sum")
+      throw new Error("Row-level ratios cannot be summed");
   }
   return plan;
 }
@@ -168,7 +170,12 @@ export function executePlan(
       ],
     };
     measure = name;
-    semantics[name] = validated.aggregation === "sum" ? "additive" : "nonadditive";
+    semantics[name] =
+      operation === "divide"
+        ? "ratio"
+        : validated.aggregation === "sum"
+          ? "additive"
+          : "nonadditive";
   }
   const result = analyzeSheet(
     target,

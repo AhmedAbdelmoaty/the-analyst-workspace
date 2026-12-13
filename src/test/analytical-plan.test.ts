@@ -37,4 +37,7 @@ it("validates references and computes a safe quantity × unit price metric", () 
     validatePlan({ ...plan, derived: { ...plan.derived!, right: "Missing" } }, profile),
   ).toThrow();
   expect(() => validatePlan({ ...plan, derived: null, measure: "Unit Price" }, profile)).toThrow();
+  expect(() =>
+    validatePlan({ ...plan, derived: { ...plan.derived!, operation: "divide" } }, profile),
+  ).toThrow();
 });

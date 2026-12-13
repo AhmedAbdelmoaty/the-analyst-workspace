@@ -49,7 +49,15 @@ export interface CategorySummary {
 export interface TrendSummary {
   dateColumn: string;
   measure: string;
-  periods: { period: string; value: number; change: number | null; growthRate: number | null }[];
+  periods: {
+    period: string;
+    value: number;
+    change: number | null;
+    growthRate: number | null;
+    comparisonBasis: "observed" | "none";
+    firstObserved: string;
+    lastObserved: string;
+  }[];
   evidenceId: string;
 }
 export interface CorrelationSummary {
@@ -401,29 +409,23 @@ export function analyzeSheet(
           const prior = sorted[i - 1];
           const previous =
             prior && monthIndex(period) - monthIndex(prior[0]) === 1 ? prior[1] : undefined;
-          const hasFullCoverage = (month: string) => {
-            const bounds = coverage.get(month);
-            const end = new Date(
-              Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0),
-            ).getUTCDate();
-            return (
-              bounds?.first === `${month}-01` &&
-              bounds.last === `${month}-${String(end).padStart(2, "0")}`
-            );
-          };
-          const complete = hasFullCoverage(period) && !!prior && hasFullCoverage(prior[0]);
+          const observed = previous !== undefined;
+          const bounds = coverage.get(period)!;
           return {
             period,
             value,
-            change: previous === undefined || !complete ? null : value - previous,
+            comparisonBasis: observed ? ("observed" as const) : ("none" as const),
+            firstObserved: bounds.first,
+            lastObserved: bounds.last,
+            change: previous === undefined ? null : value - previous,
             growthRate:
-              previous === undefined || previous <= 0 || !complete
+              previous === undefined || previous <= 0
                 ? null
                 : (100 * (value - previous)) / Math.abs(previous),
           };
         }),
         evidenceId: addEvidence(
-          "monthly_sum_and_period_change",
+          "observed_monthly_sum_and_change_no_completeness_claim",
           [dateColumn.name, measure.column],
           used,
         ),

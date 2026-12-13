@@ -436,7 +436,7 @@ export function AnalyticsDashboard({
           </Panel>
         )}
         {trend && (
-          <Panel title={`${t("dashboard.trend")} · ${trend.measure}`}>
+          <Panel title={`${t("dashboard.trendObserved")} · ${trend.measure}`}>
             <div className="h-64" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={trend.periods}>

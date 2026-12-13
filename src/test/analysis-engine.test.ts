@@ -49,6 +49,8 @@ it("excludes blank rows and unsafe sums, and avoids invalid period comparisons",
   expect(result.numeric.find((n) => n.column === "Amount")?.outliers).toBe(1);
   expect(result.trends[0]?.periods[1]?.change).toBeNull();
   expect(result.trends[0]?.periods[2]?.growthRate).toBeNull();
+  expect(result.trends[0]?.periods[2]?.comparisonBasis).toBe("observed");
+  expect(result.trends[0]?.periods[2]?.lastObserved).toBe("2024-04-02");
   const filtered = analyzeSheet(
     sheet,
     {},
