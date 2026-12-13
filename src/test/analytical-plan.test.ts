@@ -15,6 +15,7 @@ it("validates references and computes a safe quantity × unit price metric", () 
   const profile = analyzeSheet(sheet);
   const plan: AnalyticalPlan = {
     domain: "Orders",
+    rowGrain: "order line",
     measure: null,
     dimension: "Segment",
     aggregation: "sum",
@@ -25,6 +26,8 @@ it("validates references and computes a safe quantity × unit price metric", () 
       left: "Quantity",
       right: "Unit Price",
     },
+    indicators: [],
+    visualizations: ["category", "distribution"],
     questions: [],
     clarification: null,
   };

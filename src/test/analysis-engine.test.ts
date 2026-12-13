@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { analyzeSheet, safeNumber } from "@/analysis/engine";
+import { analyzeSheet, safeNumber, safeDate } from "@/analysis/engine";
 
 it("calculates verified measures while excluding identifiers", () => {
   const result = analyzeSheet(
@@ -68,4 +68,34 @@ it("excludes blank rows and unsafe sums, and avoids invalid period comparisons",
     analyzeSheet({ name: "Ambiguous", rows: [["Value"], ["1,234"], ["2,345"]] }).columns[0]
       ?.ambiguous,
   ).toBe(true);
+});
+
+it("resolves explicit locale formats without changing source cells", () => {
+  expect(safeNumber("1,234")).toBeNull();
+  expect(safeNumber("1,234", "thousands_comma")).toBe(1234);
+  expect(safeNumber("1,234", "decimal_comma")).toBe(1.234);
+  expect(safeDate("01/02/2024")).toBeNull();
+  expect(safeDate("01/02/2024", "dmy")).toBe("2024-02-01");
+  expect(safeDate("13/02/2024")).toBe("2024-02-13");
+  const sheet = {
+    name: "Localized",
+    rows: [
+      ["Amount", "Date"],
+      ["1,234", "01/02/2024"],
+      ["2,000", "02/02/2024"],
+    ],
+  };
+  const result = analyzeSheet(
+    sheet,
+    { Amount: "numeric", Date: "date" },
+    {
+      numberFormats: { Amount: "thousands_comma" },
+      dateFormats: { Date: "dmy" },
+      semantics: { Amount: "additive" },
+      measure: "Amount",
+      aggregation: "sum",
+    },
+  );
+  expect(result.numeric[0]?.sum).toBe(3234);
+  expect(sheet.rows[1]?.[0]).toBe("1,234");
 });

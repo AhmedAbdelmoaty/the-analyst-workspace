@@ -17,11 +17,14 @@ it("shows the execution snapshot and hides insights after a filter changes", () 
   };
   const plan: AnalyticalPlan = {
     domain: "General",
+    rowGrain: "record",
     measure: "Amount",
     dimension: "Group",
     aggregation: "sum",
     semantics: "additive",
     derived: null,
+    indicators: [],
+    visualizations: ["category", "distribution"],
     questions: [],
     clarification: null,
   };

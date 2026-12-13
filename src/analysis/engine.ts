@@ -3,10 +3,14 @@ import { validateSheet } from "@/data/sheet-validation";
 
 export type ColumnKind = "numeric" | "categorical" | "date" | "text" | "identifier";
 export type Aggregation = "sum" | "average" | "count";
+export type NumberFormat = "decimal_dot" | "decimal_comma" | "thousands_comma" | "thousands_dot";
+export type DateFormat = "dmy" | "mdy";
 export type MeasureSemantics =
   "additive" | "nonadditive" | "unit_price" | "percentage" | "ratio" | "count";
 export interface AnalysisOptions {
   semantics?: Record<string, MeasureSemantics>;
+  numberFormats?: Record<string, NumberFormat>;
+  dateFormats?: Record<string, DateFormat>;
   measure?: string;
   dimension?: string;
   aggregation?: Aggregation;
@@ -137,35 +141,68 @@ const normalizeDigits = (value: string) =>
     .replace(/٬/g, ",");
 const missing = (value: Cell) => value == null || (typeof value === "string" && !value.trim());
 const monthIndex = (period: string) => Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7));
-function inferSemantics(name: string): MeasureSemantics {
-  if (/(percent|percentage|pct|%|نسبة)/i.test(name)) return "percentage";
+function inferSemantics(name: string, sourceRows: Cell[][], index: number, headers: string[]): MeasureSemantics {
+  if (/(percent|percentage|pct|margin|%|نسبة|هامش)/i.test(name)) return "percentage";
   if (/(ratio|rate|معدل)/i.test(name)) return "ratio";
   if (/(unit.price|price.per|unit cost|سعر|سعر الوحدة)/i.test(name)) return "unit_price";
   if (/(count|quantity|qty|units|عدد|كمية)/i.test(name)) return "count";
-  // Additivity requires explicit user confirmation; a label cannot prove semantics.
+  const flowLabel = /(^|[\s_-])(revenue|sales amount|expense|expenses|spend|cost|profit|income|turnover|إيراد|ايراد|مبيعات|مصروفات|إنفاق|انفاق|تكلفة|ربح)([\s_-]|$)/i.test(name);
+  const hasGrain = headers.some((header, i) => i !== index &&
+    (DATE_NAME.test(header) || /region|department|category|segment|campaign|product|منطقة|قسم|فئة|حملة|منتج/i.test(header)));
+  const completeNumbers = sourceRows.length >= 2 && sourceRows.every((row) =>
+    missing(row[index] ?? null) || safeNumber(row[index] ?? null) !== null);
+  const hasSummaryRow = sourceRows.some((row) => row.some((cell, i) => i !== index &&
+    typeof cell === "string" && /^(total|subtotal|grand total|الإجمالي|الاجمالي|المجموع)$/i.test(cell.trim())));
+  if (flowLabel && hasGrain && completeNumbers && !hasSummaryRow) return "additive";
+  // A name alone never confirms additivity.
   return "nonadditive";
 }
 
-export function safeNumber(value: Cell): number | null {
+export function safeNumber(value: Cell, format?: NumberFormat): number | null {
   if (typeof value === "number")
     return Number.isFinite(value) && Math.abs(value) <= 1e12 ? value : null;
   if (typeof value !== "string") return null;
   const text = normalizeDigits(value.trim());
-  if (!/^[+-]?(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/.test(text)) return null;
-  // A single comma is ambiguous between a decimal mark and a thousands separator.
-  if (/^[+-]?\d{1,3},\d{3}$/.test(text)) return null;
-  const number = Number(text.replace(/,/g, ""));
+  let normalized = text;
+  if (format === "decimal_comma") {
+    if (!/^[+-]?\d+(?:,\d+)?$/.test(text)) return null;
+    normalized = text.replace(",", ".");
+  } else if (format === "thousands_dot") {
+    if (!/^[+-]?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(text)) return null;
+    normalized = text.replace(/\./g, "").replace(",", ".");
+  } else if (format === "thousands_comma") {
+    if (!/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text)) return null;
+    normalized = text.replace(/,/g, "");
+  } else {
+    if (!/^[+-]?(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/.test(text)) return null;
+    if (!format && (/^[+-]?\d{1,3},\d{3}$/.test(text) || /^[+-]?\d{1,3}\.\d{3}$/.test(text)))
+      return null;
+    normalized = text.replace(/,/g, "");
+  }
+  const number = Number(normalized);
   return Number.isFinite(number) && Math.abs(number) <= 1e12 ? number : null;
 }
 
-export function safeDate(value: Cell): string | null {
+export function safeDate(value: Cell, format?: DateFormat): string | null {
   if (value instanceof Date)
     return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
   if (typeof value !== "string") return null;
   const text = normalizeDigits(value.trim());
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
-  const date = new Date(`${text}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text ? text : null;
+  let iso = text.replace(/^(\d{4})\/(\d{2})\/(\d{2})$/, "$1-$2-$3");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const parts = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (!parts) return null;
+    const first = Number(parts[1]),
+      second = Number(parts[2]);
+    const order =
+      format ?? (first > 12 && second <= 12 ? "dmy" : second > 12 && first <= 12 ? "mdy" : null);
+    if (!order) return null;
+    const month = order === "dmy" ? second : first,
+      day = order === "dmy" ? first : second;
+    iso = `${parts[3]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+  const date = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
 function quantile(sorted: number[], p: number): number {
@@ -244,7 +281,7 @@ function infer(
     return { kind: "text", ambiguous: true, inconsistent: present.length };
   if (
     present.some(
-      (v) => typeof v === "string" && /^[+-]?\d{1,3},\d{3}$/.test(normalizeDigits(v.trim())),
+      (v) => typeof v === "string" && /^[+-]?\d{1,3}[,.]\d{3}$/.test(normalizeDigits(v.trim())),
     )
   )
     return { kind: "text", ambiguous: true, inconsistent: present.length };
@@ -263,13 +300,16 @@ export function analyzeSheet(
 ): AnalysisResult {
   const validated = validateSheet(sheet);
   const { headers, blankRows } = validated;
+  const numberAt = (value: Cell, column: string) =>
+    safeNumber(value, options.numberFormats?.[column]);
+  const dateAt = (value: Cell, column: string) => safeDate(value, options.dateFormats?.[column]);
   const rows = validated.rows.filter((row) => {
     const category = options.categoryFilter;
-    if (category && String(row[headers.indexOf(category.column)] ?? "") !== category.value)
+    if (category && String(row[headers.indexOf(category.column)] ?? "").trim() !== category.value)
       return false;
     const date = options.dateFilter;
     if (date) {
-      const value = safeDate(row[headers.indexOf(date.column)] ?? null);
+      const value = dateAt(row[headers.indexOf(date.column)] ?? null, date.column);
       if (!value || (date.from && value < date.from) || (date.to && value > date.to)) return false;
     }
     return true;
@@ -285,7 +325,7 @@ export function analyzeSheet(
     const inferred = infer(name, values);
     const kind = overrides[name] ?? inferred.kind;
     const semantics =
-      kind === "numeric" ? (options.semantics?.[name] ?? inferSemantics(name)) : undefined;
+      kind === "numeric" ? (options.semantics?.[name] ?? inferSemantics(name, validated.rows, i, headers)) : undefined;
     return {
       name,
       kind,
@@ -311,7 +351,7 @@ export function analyzeSheet(
   for (const column of columns.filter((c) => c.kind === "numeric")) {
     const index = headers.indexOf(column.name);
     const values = rows
-      .map((row) => safeNumber(row[index] ?? null))
+      .map((row) => numberAt(row[index] ?? null, column.name))
       .filter((v): v is number => v !== null);
     const summary = summarizeNumbers(values);
     if (!summary) continue;
@@ -341,9 +381,10 @@ export function analyzeSheet(
     for (const row of rows) {
       const key = row[index];
       if (missing(key ?? null)) continue;
-      const measureValue = measureIndex < 0 ? null : safeNumber(row[measureIndex] ?? null);
+      const measureValue =
+        measureIndex < 0 ? null : numberAt(row[measureIndex] ?? null, measure!.column);
       if (measureIndex >= 0 && measureValue === null) continue;
-      const label = String(key);
+      const label = String(key).trim();
       const group = groups.get(label) ?? { count: 0, value: 0 };
       group.count++;
       group.value += measureIndex < 0 ? 1 : measureValue!;
@@ -388,8 +429,8 @@ export function analyzeSheet(
     const coverage = new Map<string, { first: string; last: string }>();
     let used = 0;
     for (const row of rows) {
-      const date = safeDate(row[dateIndex] ?? null),
-        value = safeNumber(row[measureIndex] ?? null);
+      const date = dateAt(row[dateIndex] ?? null, dateColumn.name),
+        value = numberAt(row[measureIndex] ?? null, measure.column);
       if (!date || value === null) continue;
       const period = date.slice(0, 7);
       periods.set(period, (periods.get(period) ?? 0) + value);
@@ -453,16 +494,16 @@ export function analyzeSheet(
     const groups = new Map<string, { previous: number; current: number }>();
     let used = 0;
     for (const row of rows) {
-      const period = safeDate(row[dateIndex] ?? null)?.slice(0, 7);
+      const period = dateAt(row[dateIndex] ?? null, latestTrend.dateColumn)?.slice(0, 7);
       const category = row[categoryIndex],
-        value = safeNumber(row[measureIndex] ?? null);
+        value = numberAt(row[measureIndex] ?? null, measure.column);
       if (
         (period !== previousPeriod.period && period !== latestPeriod.period) ||
         missing(category ?? null) ||
         value === null
       )
         continue;
-      const label = String(category);
+      const label = String(category).trim();
       const group = groups.get(label) ?? { previous: 0, current: 0 };
       if (period === previousPeriod.period) group.previous += value;
       else group.current += value;
@@ -501,7 +542,10 @@ export function analyzeSheet(
       const xIndex = headers.indexOf(numeric[a]!.column),
         yIndex = headers.indexOf(numeric[b]!.column);
       const pairs = rows
-        .map((row) => [safeNumber(row[xIndex] ?? null), safeNumber(row[yIndex] ?? null)])
+        .map((row) => [
+          numberAt(row[xIndex] ?? null, numeric[a]!.column),
+          numberAt(row[yIndex] ?? null, numeric[b]!.column),
+        ])
         .filter((pair): pair is number[] => pair[0] !== null && pair[1] !== null);
       if (pairs.length < 3) continue;
       const xMean = pairs.reduce((s, p) => s + p[0]!, 0) / pairs.length;
@@ -576,16 +620,37 @@ export function analyzeSheet(
   };
 }
 
-/** Bounded, relevance-selected facts for future AI calls. Labels are redacted by default. */
-export function buildAiPayload(result: AnalysisResult) {
+/** Bounded, relevance-selected facts for AI calls. Source rows and category labels stay local. */
+export function buildAiPayload(
+  result: AnalysisResult,
+  focus: { measures?: string[]; dimension?: string } = {},
+) {
+  const rank = (name: string) => focus.measures?.indexOf(name) ?? -1;
+  const numeric = [...result.numeric].sort((a, b) => {
+    const ar = rank(a.column), br = rank(b.column);
+    return (ar < 0 ? 100 : ar) - (br < 0 ? 100 : br);
+  }).slice(0, 8);
+  const categories = [...result.categories].sort((a, b) =>
+    Number(b.column === focus.dimension) - Number(a.column === focus.dimension),
+  ).slice(0, 3);
+  const chosenIds = new Set([
+    ...numeric.map((n) => n.evidenceId),
+    ...categories.map((c) => c.evidenceId),
+    ...result.trends.slice(0, 2).map((t) => t.evidenceId),
+    ...result.segmentChanges.slice(0, 2).map((c) => c.evidenceId),
+    ...result.correlations.slice(0, 6).map((c) => c.evidenceId),
+  ]);
   const payload = {
-    structure: result.profile,
+    structure: { ...result.profile, sheet: "Sheet" },
     columns: result.columns
       .filter((c) => c.kind !== "identifier")
       .map((c) => ({ kind: c.kind, semantics: c.semantics, missing: c.missing })),
     quality: result.quality,
-    statistics: result.numeric.slice(0, 8),
-    categories: result.categories.slice(0, 3).map((c) => ({
+    statistics: numeric,
+    categories: categories.map((c) => ({
+      evidenceId: c.evidenceId,
+      dimension: c.column,
+      measure: c.measure,
       method: result.evidence.find((e) => e.id === c.evidenceId)?.method,
       values: c.values.slice(0, 12).map((v, i) => ({
         segment: i + 1,
@@ -606,7 +671,9 @@ export function buildAiPayload(result: AnalysisResult) {
       })),
     })),
     correlations: result.correlations.slice(0, 6),
-    evidence: result.evidence.slice(0, 30),
+    evidence: result.evidence.filter((entry) => chosenIds.has(entry.id)).slice(0, 30),
+    ...(result.evidencePackage.context ? { context: result.evidencePackage.context.slice(0, 500) } : {}),
+    ...(result.evidencePackage.objective ? { objective: result.evidencePackage.objective.slice(0, 500) } : {}),
   };
   if (new TextEncoder().encode(JSON.stringify(payload)).length > 32_768)
     throw new Error("AI payload exceeds 32 KB");

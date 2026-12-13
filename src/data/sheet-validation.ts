@@ -41,6 +41,7 @@ export function validateSheet(sheet: DataSheet): {
   const nonblank = rows.filter((row) =>
     row.some((value) => value != null && String(value).trim() !== ""),
   );
+  if (!nonblank.length) throw new DataParseError("empty");
   return {
     headers,
     rows: nonblank.map((row) => headers.map((_, i) => row[i] ?? null)),

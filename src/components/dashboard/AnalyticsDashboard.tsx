@@ -17,6 +17,8 @@ import {
   type AnalysisResult,
   type ColumnKind,
   type MeasureSemantics,
+  type NumberFormat,
+  type DateFormat,
 } from "@/analysis/engine";
 import { Button } from "@/components/ui/button";
 import { DashboardGrid, FilterBar, ScrollFrame } from "./DashboardGrid";
@@ -81,9 +83,11 @@ export function AnalyticsDashboard({
 }) {
   const { t, locale, language } = useLanguage();
   const [kindsOverride, setKinds] = useState<Record<string, ColumnKind>>({});
+  const [numberFormats, setNumberFormats] = useState<Record<string, NumberFormat>>({});
+  const [dateFormats, setDateFormats] = useState<Record<string, DateFormat>>({});
   const [semanticsOverride, setSemantics] = useState<Record<string, MeasureSemantics>>(
     initialPlan?.derived
-      ? { [initialPlan.derived.name]: "additive" }
+      ? { [initialPlan.derived.name]: initialResult.columns.find((c) => c.name === initialPlan.derived?.name)?.semantics ?? "nonadditive" }
       : initialPlan?.measure && initialPlan.semantics
         ? { [initialPlan.measure]: initialPlan.semantics }
         : {},
@@ -101,8 +105,13 @@ export function AnalyticsDashboard({
     initialResult.evidencePackage.objective ?? "",
   );
   const base = useMemo(
-    () => analyzeSheet(sheet, kindsOverride, { semantics: semanticsOverride }),
-    [sheet, kindsOverride, semanticsOverride],
+    () =>
+      analyzeSheet(sheet, kindsOverride, {
+        semantics: semanticsOverride,
+        numberFormats,
+        dateFormats,
+      }),
+    [sheet, kindsOverride, semanticsOverride, numberFormats, dateFormats],
   );
   const categories = base.columns.filter((column) => column.kind === "categorical");
   const dates = base.columns.filter((column) => column.kind === "date");
@@ -118,12 +127,14 @@ export function AnalyticsDashboard({
     !!from ||
     !!to ||
     Object.keys(kindsOverride).length > 0 ||
+    Object.keys(numberFormats).length > 0 ||
+    Object.keys(dateFormats).length > 0 ||
     context !== (initialResult.evidencePackage.context ?? "") ||
     objective !== (initialResult.evidencePackage.objective ?? "") ||
     JSON.stringify(semanticsOverride) !==
       JSON.stringify(
         initialPlan?.derived
-          ? { [initialPlan.derived.name]: "additive" }
+          ? { [initialPlan.derived.name]: initialResult.columns.find((c) => c.name === initialPlan.derived?.name)?.semantics ?? "nonadditive" }
           : initialPlan?.measure && initialPlan.semantics
             ? { [initialPlan.measure]: initialPlan.semantics }
             : {},
@@ -133,6 +144,8 @@ export function AnalyticsDashboard({
       settingsChanged
         ? analyzeSheet(sheet, kindsOverride, {
             semantics: semanticsOverride,
+            numberFormats,
+            dateFormats,
             ...(selectedMeasure ? { measure: selectedMeasure.name } : {}),
             ...(selectedDimension ? { dimension: selectedDimension.name } : {}),
             aggregation,
@@ -156,6 +169,8 @@ export function AnalyticsDashboard({
       sheet,
       kindsOverride,
       semanticsOverride,
+      numberFormats,
+      dateFormats,
       selectedMeasure?.name,
       selectedDimension?.name,
       aggregation,
@@ -175,13 +190,34 @@ export function AnalyticsDashboard({
   const insightsStale = !!initialInsights && (language !== insightsLanguage || settingsChanged);
   const category = result.categories[0];
   const trend = result.trends[0];
+  const showChart = (kind: "category" | "trend" | "distribution" | "correlation") =>
+    !initialPlan || initialPlan.visualizations.includes(kind);
+  const kpis = (() => {
+    const chosen = initialPlan
+      ? [
+          { measure: initialPlan.derived?.name ?? initialPlan.measure, aggregation: initialPlan.aggregation },
+          ...initialPlan.indicators,
+        ]
+      : result.numeric.slice(0, 3).map((item) => ({ measure: item.column, aggregation: item.sum === null ? "average" as const : "sum" as const }));
+    const values = chosen.flatMap(({ measure: name, aggregation: method }) => {
+      if (method === "count" && !name)
+        return [{ label: t("analysis.rows"), value: result.profile.rowCount }];
+      const item = result.numeric.find((entry) => entry.column === name);
+      if (!item) return [];
+      const value = method === "sum" ? item.sum : method === "count" ? item.count : item.average;
+      return value === null ? [] : [{ label: `${item.column} · ${t(`analysis.${method}`)}`, value }];
+    });
+    return values.length ? values.slice(0, 4) : [{ label: t("analysis.rows"), value: result.profile.rowCount }];
+  })();
   const categoryOptions = selectedDimension
     ? [
         ...new Set(
           sheet.rows
             .slice(1)
             .map((row) =>
-              String(row[base.columns.findIndex((c) => c.name === selectedDimension.name)] ?? ""),
+              String(
+                row[base.columns.findIndex((c) => c.name === selectedDimension.name)] ?? "",
+              ).trim(),
             )
             .filter(Boolean),
         ),
@@ -398,27 +434,15 @@ export function AnalyticsDashboard({
         </Panel>
       )}
       <DashboardGrid layout="kpi">
-        {[
-          [t("analysis.rows"), result.profile.rowCount],
-          [t("analysis.columns"), result.profile.columnCount],
-          ...(metric
-            ? [
-                [
-                  `${selectedMeasure?.name} · ${aggregation === "sum" && metric.sum !== null ? t("analysis.sum") : t("analysis.average")}`,
-                  aggregation === "sum" && metric.sum !== null ? metric.sum : metric.average,
-                ],
-                [t("analysis.missing"), result.quality.missingCells],
-              ]
-            : [[t("analysis.missing"), result.quality.missingCells]]),
-        ].map(([label, value], i) => (
+        {kpis.map(({ label, value }, i) => (
           <Panel key={i}>
             <p className="text-xs text-muted-foreground">{label}</p>
-            <p className="mt-1 text-xl font-semibold">{format(Number(value))}</p>
+            <p className="mt-1 text-xl font-semibold">{format(value)}</p>
           </Panel>
         ))}
       </DashboardGrid>
       <DashboardGrid layout="charts">
-        {category && category.values.length > 0 && (
+        {showChart("category") && category && category.values.length > 0 && (
           <Panel
             title={`${category.column} · ${aggregation === "count" ? t("analysis.count") : (selectedMeasure?.name ?? "")}`}
           >
@@ -435,7 +459,7 @@ export function AnalyticsDashboard({
             </div>
           </Panel>
         )}
-        {trend && (
+        {showChart("trend") && trend && (
           <Panel title={`${t("dashboard.trendObserved")} · ${trend.measure}`}>
             <div className="h-64" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
@@ -456,7 +480,7 @@ export function AnalyticsDashboard({
             </div>
           </Panel>
         )}
-        {metric && (
+        {showChart("distribution") && metric && (
           <Panel title={`${t("dashboard.distribution")} · ${metric.column}`}>
             <dl className="grid grid-cols-2 gap-2 text-sm">
               {[
@@ -475,7 +499,7 @@ export function AnalyticsDashboard({
             </dl>
           </Panel>
         )}
-        {result.correlations.length > 0 && (
+        {showChart("correlation") && result.correlations.length > 0 && (
           <Panel title={t("dashboard.correlations")}>
             <div className="space-y-2 text-sm">
               {result.correlations.slice(0, 6).map((item) => (
@@ -494,6 +518,8 @@ export function AnalyticsDashboard({
         </summary>
         <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
           <div>
+            <p>{t("analysis.rows")}: {format(result.profile.rowCount)}</p>
+            <p>{t("analysis.columns")}: {format(result.profile.columnCount)}</p>
             <p>
               {t("analysis.duplicates")}: {format(result.quality.duplicateRows)}
             </p>
@@ -558,6 +584,46 @@ export function AnalyticsDashboard({
                       {t(semanticKeys[kind])}
                     </option>
                   ))}
+                </select>
+              )}
+              {(column.kind === "numeric" || column.ambiguous) && (
+                <select
+                  className={field}
+                  aria-label={`${column.name} ${t("dashboard.numberFormat")}`}
+                  value={numberFormats[column.name] ?? ""}
+                  onChange={(e) => {
+                    const next = { ...numberFormats };
+                    if (e.target.value) {
+                      next[column.name] = e.target.value as NumberFormat;
+                      setKinds({ ...kindsOverride, [column.name]: "numeric" });
+                    } else delete next[column.name];
+                    setNumberFormats(next);
+                  }}
+                >
+                  <option value="">{t("dashboard.autoFormat")}</option>
+                  <option value="decimal_dot">{t("dashboard.decimalDot")}</option>
+                  <option value="decimal_comma">{t("dashboard.decimalComma")}</option>
+                  <option value="thousands_comma">{t("dashboard.thousandsComma")}</option>
+                  <option value="thousands_dot">{t("dashboard.thousandsDot")}</option>
+                </select>
+              )}
+              {(column.kind === "date" || column.ambiguous) && (
+                <select
+                  className={field}
+                  aria-label={`${column.name} ${t("dashboard.dateFormat")}`}
+                  value={dateFormats[column.name] ?? ""}
+                  onChange={(e) => {
+                    const next = { ...dateFormats };
+                    if (e.target.value) {
+                      next[column.name] = e.target.value as DateFormat;
+                      setKinds({ ...kindsOverride, [column.name]: "date" });
+                    } else delete next[column.name];
+                    setDateFormats(next);
+                  }}
+                >
+                  <option value="">{t("dashboard.autoFormat")}</option>
+                  <option value="dmy">{t("dashboard.dayFirst")}</option>
+                  <option value="mdy">{t("dashboard.monthFirst")}</option>
                 </select>
               )}
             </div>

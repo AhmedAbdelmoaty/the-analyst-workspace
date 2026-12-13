@@ -8,8 +8,9 @@ import {
 } from "./engine";
 import type { DataSheet } from "@/data/parse-file";
 
-export const planSchema = z.object({
+export const planSchema = z.strictObject({
   domain: z.string().max(100),
+  rowGrain: z.string().min(1).max(100),
   measure: z.string().nullable(),
   dimension: z.string().nullable(),
   aggregation: z.enum(["count", "sum", "average"]),
@@ -17,13 +18,18 @@ export const planSchema = z.object({
     .enum(["additive", "nonadditive", "unit_price", "percentage", "ratio", "count"])
     .nullable(),
   derived: z
-    .object({
+    .strictObject({
       name: z.string(),
       operation: z.enum(["multiply", "divide", "add", "subtract"]),
       left: z.string(),
       right: z.string(),
     })
     .nullable(),
+  indicators: z.array(z.strictObject({
+    measure: z.string(),
+    aggregation: z.enum(["sum", "average", "count"]),
+  })).max(3),
+  visualizations: z.array(z.enum(["category", "trend", "distribution", "correlation"])).max(3),
   questions: z.array(z.string().max(180)).max(3),
   clarification: z.string().nullable(),
 });
@@ -34,6 +40,7 @@ export const planJsonSchema = {
   additionalProperties: false,
   properties: {
     domain: { type: "string" },
+    rowGrain: { type: "string" },
     measure: { type: ["string", "null"] },
     dimension: { type: ["string", "null"] },
     aggregation: { type: "string", enum: ["count", "sum", "average"] },
@@ -57,16 +64,35 @@ export const planJsonSchema = {
         { type: "null" },
       ],
     },
+    indicators: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          measure: { type: "string" },
+          aggregation: { type: "string", enum: ["sum", "average", "count"] },
+        },
+        required: ["measure", "aggregation"],
+      },
+    },
+    visualizations: {
+      type: "array",
+      items: { type: "string", enum: ["category", "trend", "distribution", "correlation"] },
+    },
     questions: { type: "array", items: { type: "string" } },
     clarification: { type: ["string", "null"] },
   },
   required: [
     "domain",
+    "rowGrain",
     "measure",
     "dimension",
     "aggregation",
     "semantics",
     "derived",
+    "indicators",
+    "visualizations",
     "questions",
     "clarification",
   ],
@@ -83,6 +109,8 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
     throw new Error("Measure required");
   if (plan.aggregation === "sum" && plan.semantics !== "additive" && !plan.derived)
     throw new Error("Sum requires additive semantics");
+  if (plan.measure && plan.semantics === "additive" && byName.get(plan.measure)?.semantics !== "additive")
+    throw new Error("Unconfirmed additive measure");
   if (
     plan.aggregation === "sum" &&
     !plan.derived &&
@@ -128,6 +156,24 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
     if (operation === "divide" && plan.aggregation === "sum")
       throw new Error("Row-level ratios cannot be summed");
   }
+  const seen = new Set<string>();
+  for (const indicator of plan.indicators) {
+    if (seen.has(indicator.measure) || indicator.measure === plan.measure || indicator.measure === plan.derived?.name)
+      throw new Error("Duplicate indicator");
+    seen.add(indicator.measure);
+    const column = byName.get(indicator.measure);
+    if (column?.kind !== "numeric" || (indicator.aggregation === "sum" && column.semantics !== "additive"))
+      throw new Error("Unsupported indicator");
+  }
+  if (new Set(plan.visualizations).size !== plan.visualizations.length)
+    throw new Error("Duplicate visualization");
+  if (plan.visualizations.includes("category") && byName.get(plan.dimension ?? "")?.kind !== "categorical")
+    throw new Error("Category visualization needs a dimension");
+  if (plan.visualizations.includes("trend") &&
+    (!profile.columns.some((c) => c.kind === "date") || plan.aggregation !== "sum"))
+    throw new Error("Trend visualization needs dates and an additive measure");
+  if (plan.visualizations.includes("correlation") && profile.columns.filter((c) => c.kind === "numeric").length < 2)
+    throw new Error("Correlation visualization needs two numeric columns");
   return plan;
 }
 
@@ -142,6 +188,10 @@ export function executePlan(
   let target = sheet;
   const semantics: Record<string, MeasureSemantics> = {};
   if (validated.measure && validated.semantics) semantics[validated.measure] = validated.semantics;
+  for (const indicator of validated.indicators) {
+    const column = profile.columns.find((item) => item.name === indicator.measure);
+    if (column?.semantics) semantics[indicator.measure] = column.semantics;
+  }
   let measure = validated.measure ?? undefined;
   if (validated.derived) {
     const { name, left, right, operation } = validated.derived;

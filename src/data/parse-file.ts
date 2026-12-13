@@ -23,7 +23,7 @@ export async function parseDataFile(file: File): Promise<DataWorkbook> {
     }
     const buffer = await file.arrayBuffer();
     const source = new TextDecoder("utf-8", { fatal: true }).decode(buffer).replace(/^\uFEFF/, "");
-    const parsed = Papa.parse<string[]>(source, { skipEmptyLines: "greedy", dynamicTyping: false });
+    const parsed = Papa.parse<string[]>(source, { skipEmptyLines: false, dynamicTyping: false });
     if (parsed.errors.length) throw new DataParseError("malformed");
     return { sheets: [{ name: file.name, rows: parsed.data as Cell[][] }] };
   } catch (error) {

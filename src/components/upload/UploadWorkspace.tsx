@@ -50,6 +50,7 @@ export function UploadWorkspace() {
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<TranslationKey | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadingStage, setLoadingStage] = useState<TranslationKey>("analysis.loading");
   const [overrides, setOverrides] = useState<Record<string, ColumnKind>>({});
   const [confirmed, setConfirmed] = useState(false);
   const [context, setContext] = useState("");
@@ -99,6 +100,7 @@ export function UploadWorkspace() {
     if (!file || inFlight.current) return;
     inFlight.current = true;
     setLoading(true);
+    setLoadingStage("analysis.loading");
     const currentRequest = ++requestId.current;
     setError(null);
     try {
@@ -119,7 +121,7 @@ export function UploadWorkspace() {
       if (consent && demoToken.length >= 16) {
         try {
           const profile = {
-            structure: base.profile,
+            structure: { ...base.profile, sheet: "Sheet" },
             columns: base.columns
               .filter((c) => c.kind !== "identifier")
               .map((c) => ({
@@ -130,7 +132,8 @@ export function UploadWorkspace() {
                 unique: c.unique,
                 ambiguous: c.ambiguous,
               })),
-            statistics: base.numeric.slice(0, 8).map((n) => ({
+            quality: base.quality,
+            statistics: base.numeric.slice(0, 12).map((n) => ({
               column: n.column,
               count: n.count,
               average: n.average,
@@ -140,6 +143,7 @@ export function UploadWorkspace() {
             context: context.slice(0, 500),
             objective: objective.slice(0, 500),
           };
+          setLoadingStage("analysis.planning");
           const proposed = await planAnalysis({ data: { token: demoToken, language, profile } });
           if (currentRequest !== requestId.current) return;
           nextPlan = validatePlan(proposed, base);
@@ -147,7 +151,11 @@ export function UploadWorkspace() {
           nextResult = executed.result;
           nextSheet = executed.sheet;
           if (!nextPlan.clarification) {
-            const evidence = buildAiPayload(nextResult);
+            setLoadingStage("analysis.interpreting");
+            const evidence = buildAiPayload(nextResult, {
+              measures: [nextPlan.derived?.name ?? nextPlan.measure ?? "", ...nextPlan.indicators.map((item) => item.measure)],
+              ...(nextPlan.dimension ? { dimension: nextPlan.dimension } : {}),
+            });
             nextInsights = await interpretAnalysis({
               data: { token: demoToken, language, evidence },
             });
@@ -311,7 +319,7 @@ export function UploadWorkspace() {
           {t("analysis.action")}
         </Button>
         <p id="analysis-status" role="status" className="text-xs text-muted-foreground sm:text-sm">
-          {loading ? t("analysis.loading") : null}
+          {loading ? t(loadingStage) : null}
         </p>
       </div>
       {error && (
