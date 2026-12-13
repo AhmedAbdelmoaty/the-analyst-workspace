@@ -1,0 +1,29 @@
+# The Analyst V1 release report
+
+Starting checkpoint: `dfdbcb095846946094e640e0b8287785a247f5a2`. Final local checkpoint: the commit containing this report (`git rev-parse HEAD` at handoff). No push or publication.
+
+## Acceptance status
+
+| Area | Status | Evidence and limit |
+| --- | --- | --- |
+| Canonical results and stale insights | PASS | Dashboard starts from plan execution result; settings changes hide old insights. Sheet/file changes reset analysis state. |
+| File parsing and quality | PASS | Real Arabic CSV and two-sheet XLSX fixtures; blank rows counted, malformed/empty inputs rejected. Limits: 5 MB, 10,000 rows, 50 columns, 20 sheets. |
+| Deterministic analytics | PASS | Sales derived total 90 and North filter 30; HR salary average 200 without summing; marketing spend 100; finance revenue 300 and cost 110; aggregate margin 33.33%, North margin 20%; invalid sums rejected. |
+| AI planning and interpretation | PASS | One synthetic Groq plan selected revenue, cost, derived profit, category/trend/correlation; one interpretation returned five validated observations. Both used real Groq. Eight external requests total were consumed during diagnosis and verification; no further live calls made. |
+| Actual application AI request | NOT TESTED | The live provider workflow passed from the local verification script. The browser journey used deterministic mode, so TanStack server-function delivery with local secrets was not proven end to end. |
+| Automated dashboard and filters | PASS | Local fallback and validated AI plans select KPIs/charts. Browser upload and category filter changed displayed values; Arabic labels and mobile no-overflow check passed. Post-fallback UI rendering was not revisited. Two inline browser captures were inspected; no screenshots were saved to disk. |
+| Security | PASS | `.env.local` is Git-ignored; key stays in server code. AI requires a local demo token and `DEV`; production AI remains disabled. Mocked tests confirmed unauthorized requests fail before provider contact and bounded retry behavior. |
+| Production AI activation | BLOCKED | Requires enforceable server-side identity/access and durable abuse limits on Lovable hosting; a shared client token or per-Worker memory is insufficient. Secret configuration alone does not enable AI. |
+| Final verification | PASS | Seven focused test files, 16 tests passed; `bunx tsc --noEmit` passed; `bun run build` passed for Cloudflare. Build reported deprecation and bundle-size warnings. |
+
+## Capabilities and limits
+
+The browser keeps source rows local. Plans and AI evidence contain bounded metadata and computed results, with sheet names and category values redacted from the AI payload. Source cells are unchanged. Ambiguous dates/numbers need an explicit format choice; uncertain sums need confirmed semantics. Aggregate derived KPIs support compatible totals, but do not produce derived chart series. Observed monthly comparisons do not claim complete periods. Near-limit performance and Arabic AI output were not tested.
+
+## Run and deploy
+
+Locally: keep `GROQ_API_KEY` and a random `ANALYST_DEMO_ACCESS_TOKEN` in ignored `.env.local`, set `GROQ_MAX_OUTPUT_TOKENS=3072`, then run `bun run dev`. The controlled AI flow requires consent and the local demo token in the interface. Deterministic analysis works without AI.
+
+For Lovable: configure `GROQ_API_KEY` as a Lovable Secret (and `GROQ_MAX_OUTPUT_TOKENS=3072` if overriding defaults). Before production AI can be enabled, add server-side identity/access enforcement and durable rate or budget controls compatible with Lovable's Cloudflare runtime, then verify the secret binding and complete an application-level AI request. Keep the existing production guard until those conditions pass.
+
+Priority remaining work: production access protection; end-to-end TanStack server-function AI verification; near-limit performance check and Arabic AI review.

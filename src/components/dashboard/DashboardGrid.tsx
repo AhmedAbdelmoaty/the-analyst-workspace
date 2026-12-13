@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 const GRID_LAYOUTS = {
-  /** KPI cards: 1 column on phones, 2 on tablets, 4 on desktop. */
-  kpi: "grid-cols-1 sm:grid-cols-2 xl:grid-cols-4",
+  /** Compact KPI cards: 2 columns on phones and tablets, 4 on desktop. */
+  kpi: "grid-cols-2 xl:grid-cols-4",
   /** Charts and insight panels: 1 column, 2 from large screens. */
   charts: "grid-cols-1 lg:grid-cols-2",
   /** Full-width blocks such as data tables. */

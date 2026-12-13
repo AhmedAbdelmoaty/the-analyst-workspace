@@ -37,6 +37,43 @@ export const planSchema = z.strictObject({
 });
 export type AnalyticalPlan = z.infer<typeof planSchema>;
 
+/** Conservative local plan when the controlled AI demo is unavailable. */
+export function fallbackPlan(profile: AnalysisResult): AnalyticalPlan {
+  const numeric = profile.columns.filter((c) => c.kind === "numeric");
+  const additive = numeric.find((c) => c.semantics === "additive");
+  const quantity = numeric.find((c) => c.semantics === "count");
+  const unitPrice = numeric.find((c) => c.semantics === "unit_price");
+  const derivedName = quantity && unitPrice ? `${quantity.name} × ${unitPrice.name}` : "";
+  const derived = !additive && quantity && unitPrice && derivedName.length <= 60 &&
+    !profile.columns.some((c) => c.name === derivedName)
+    ? { name: derivedName, level: "row" as const, scale: "none" as const,
+        operation: "multiply" as const, left: quantity.name, right: unitPrice.name }
+    : null;
+  const primary = additive ?? (derived ? null : numeric[0] ?? null);
+  const aggregation = additive || derived ? "sum" as const : primary ? "average" as const : "count" as const;
+  const dimension = profile.columns.find((c) => c.kind === "categorical")?.name ?? null;
+  const indicators = numeric.filter((c) => c.name !== primary?.name).slice(0, 2).map((c) => ({
+    measure: c.name, aggregation: c.semantics === "additive" ? "sum" as const : "average" as const,
+  }));
+  return {
+    domain: "General",
+    rowGrain: "one source row",
+    measure: primary?.name ?? null,
+    dimension,
+    aggregation,
+    semantics: primary?.semantics ?? null,
+    derived,
+    indicators,
+    visualizations: [
+      ...(dimension ? ["category" as const] : []),
+      ...(profile.columns.some((c) => c.kind === "date") && aggregation === "sum" ? ["trend" as const] : []),
+      ...(primary || derived ? ["distribution" as const] : []),
+    ],
+    questions: [],
+    clarification: null,
+  };
+}
+
 export const planJsonSchema = {
   type: "object",
   additionalProperties: false,
@@ -103,7 +140,18 @@ export const planJsonSchema = {
 } as const;
 
 export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalPlan {
-  const plan = planSchema.parse(raw);
+  const proposed = planSchema.parse(raw);
+  const seenIndicators = new Set<string>();
+  const plan = {
+    ...proposed,
+    indicators: proposed.indicators.filter((item) => {
+      if (item.measure === proposed.measure || item.measure === proposed.derived?.name || seenIndicators.has(item.measure))
+        return false;
+      seenIndicators.add(item.measure);
+      return true;
+    }),
+    visualizations: [...new Set(proposed.visualizations)],
+  };
   const byName = new Map(profile.columns.map((column) => [column.name, column]));
   if (plan.measure && byName.get(plan.measure)?.kind !== "numeric")
     throw new Error("Unknown measure");
@@ -172,20 +220,15 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
       const compatibleDifference = (operation === "add" || operation === "subtract") &&
         leftSemantic === "additive" && rightSemantic === "additive" && sameUnits && scale === "none";
       if (!compatibleRatio && !compatibleDifference) throw new Error("Incompatible aggregate metric");
-      if (plan.visualizations.length) throw new Error("Aggregate KPI has no validated chart series");
+      if (plan.visualizations.length && !plan.measure)
+        throw new Error("Aggregate KPI has no validated chart series");
     }
   }
-  const seen = new Set<string>();
   for (const indicator of plan.indicators) {
-    if (seen.has(indicator.measure) || indicator.measure === plan.measure || indicator.measure === plan.derived?.name)
-      throw new Error("Duplicate indicator");
-    seen.add(indicator.measure);
     const column = byName.get(indicator.measure);
     if (column?.kind !== "numeric" || (indicator.aggregation === "sum" && column.semantics !== "additive"))
       throw new Error("Unsupported indicator");
   }
-  if (new Set(plan.visualizations).size !== plan.visualizations.length)
-    throw new Error("Duplicate visualization");
   if (plan.visualizations.includes("category") && byName.get(plan.dimension ?? "")?.kind !== "categorical")
     throw new Error("Category visualization needs a dimension");
   if (plan.visualizations.includes("trend") &&

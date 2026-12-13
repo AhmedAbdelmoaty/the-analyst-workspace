@@ -8,7 +8,7 @@ import {
   type AnalysisResult,
   type ColumnKind,
 } from "@/analysis/engine";
-import { executePlan, validatePlan, type AnalyticalPlan } from "@/analysis/plan";
+import { executePlan, fallbackPlan, validatePlan, type AnalyticalPlan } from "@/analysis/plan";
 import { validateDataFile, type FileRejectionReason } from "@/data/file-validation";
 import type { DataSheet, DataWorkbook } from "@/data/parse-file";
 import { planAnalysis, interpretAnalysis } from "@/services/ai/workflow.functions";
@@ -169,6 +169,12 @@ export function UploadWorkspace() {
           setAiIssue(aiErrorKey(cause));
         }
       } else if (consent) setAiIssue("ai.demoUnavailable");
+      if (!nextPlan) {
+        nextPlan = validatePlan(fallbackPlan(base), base);
+        const executed = executePlan(sheet, nextPlan, base, context, objective);
+        nextResult = executed.result;
+        nextSheet = executed.sheet;
+      }
       if (currentRequest !== requestId.current) return;
       setPlan(nextPlan);
       setInsights(nextInsights);

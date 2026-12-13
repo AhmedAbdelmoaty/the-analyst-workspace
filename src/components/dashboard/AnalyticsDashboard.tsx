@@ -93,7 +93,7 @@ export function AnalyticsDashboard({
         : {},
   );
   const initialMeasure = initialPlan?.derived?.level === "aggregate"
-    ? initialPlan.derived.left : initialPlan?.derived?.name ?? initialPlan?.measure ?? "";
+    ? initialPlan.measure ?? initialPlan.derived.left : initialPlan?.derived?.name ?? initialPlan?.measure ?? "";
   const [measure, setMeasure] = useState(initialMeasure);
   const [dimension, setDimension] = useState(initialPlan?.dimension ?? "");
   const [aggregation, setAggregation] = useState<Aggregation>(initialPlan?.aggregation ?? "count");
@@ -107,13 +107,19 @@ export function AnalyticsDashboard({
     initialResult.evidencePackage.objective ?? "",
   );
   const base = useMemo(
-    () =>
-      analyzeSheet(sheet, kindsOverride, {
+    () => {
+      if (!Object.keys(kindsOverride).length && !Object.keys(numberFormats).length &&
+        !Object.keys(dateFormats).length &&
+        Object.entries(semanticsOverride).every(([name, value]) =>
+          initialResult.columns.find((column) => column.name === name)?.semantics === value))
+        return initialResult;
+      return analyzeSheet(sheet, kindsOverride, {
         semantics: semanticsOverride,
         numberFormats,
         dateFormats,
-      }),
-    [sheet, kindsOverride, semanticsOverride, numberFormats, dateFormats],
+      });
+    },
+    [sheet, initialResult, kindsOverride, semanticsOverride, numberFormats, dateFormats],
   );
   const categories = base.columns.filter((column) => column.kind === "categorical");
   const dates = base.columns.filter((column) => column.kind === "date");
@@ -205,7 +211,8 @@ export function AnalyticsDashboard({
   const kpis = (() => {
     const chosen = initialPlan
       ? [
-          { measure: initialPlan.derived?.name ?? initialPlan.measure, aggregation: initialPlan.aggregation },
+          ...(initialPlan.derived ? [{ measure: initialPlan.derived.name, aggregation: initialPlan.aggregation }] : []),
+          { measure: initialPlan.measure, aggregation: initialPlan.aggregation },
           ...initialPlan.indicators,
         ]
       : result.numeric.slice(0, 3).map((item) => ({ measure: item.column, aggregation: item.sum === null ? "average" as const : "sum" as const }));
@@ -460,8 +467,8 @@ export function AnalyticsDashboard({
       <DashboardGrid layout="kpi">
         {kpis.map(({ label, value }, i) => (
           <Panel key={i}>
-            <p className="text-xs text-muted-foreground">{label}</p>
-            <p className="mt-1 text-xl font-semibold">{format(value)}</p>
+            <p className="line-clamp-2 text-xs text-muted-foreground" dir="auto">{label}</p>
+            <p className="mt-1 truncate text-xl font-semibold">{format(value)}</p>
           </Panel>
         ))}
       </DashboardGrid>
@@ -470,14 +477,14 @@ export function AnalyticsDashboard({
           <Panel
             title={`${category.column} · ${aggregation === "count" ? t("analysis.count") : (selectedMeasure?.name ?? "")}`}
           >
-            <div className="h-64" dir="ltr">
+            <div className="h-56" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={category.values.slice(0, 12)}>
                   <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="category" tick={{ fontSize: 10 }} />
+                  <XAxis dataKey="category" tick={{ fontSize: 10 }} tickFormatter={(value) => String(value).length > 12 ? `${String(value).slice(0, 12)}…` : String(value)} />
                   <YAxis tick={{ fontSize: 11 }} />
                   <Tooltip formatter={(v) => format(Number(v))} />
-                  <Bar dataKey="value" fill="#A61E25" name={t("dashboard.value")} />
+                  <Bar dataKey="value" fill="#A61E25" maxBarSize={64} name={t("dashboard.value")} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -485,7 +492,7 @@ export function AnalyticsDashboard({
         )}
         {showChart("trend") && trend && (
           <Panel title={`${t("dashboard.trendObserved")} · ${trend.measure}`}>
-            <div className="h-64" dir="ltr">
+            <div className="h-56" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={trend.periods}>
                   <CartesianGrid strokeDasharray="3 3" />

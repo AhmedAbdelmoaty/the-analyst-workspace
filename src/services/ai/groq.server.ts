@@ -9,7 +9,8 @@ const MAX_RESPONSE_BYTES = 65_536;
 function tokenLimit(): number {
   // Worker secrets are injected at request time, not module initialization.
   const value = Number(process.env["GROQ_MAX_OUTPUT_TOKENS"]);
-  return Number.isInteger(value) && value >= 64 && value <= 4096 ? value : 1024;
+  // The analytical plan's strict schema needs room for JSON plus model reasoning.
+  return Number.isInteger(value) && value >= 64 && value <= 4096 ? value : 3072;
 }
 
 function retryAfterMs(value: string | null): number | undefined {

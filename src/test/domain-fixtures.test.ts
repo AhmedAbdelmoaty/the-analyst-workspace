@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { analyzeSheet, buildAiPayload } from "@/analysis/engine";
-import { executePlan, validatePlan, type AnalyticalPlan } from "@/analysis/plan";
+import { executePlan, fallbackPlan, validatePlan, type AnalyticalPlan } from "@/analysis/plan";
 import { validateSheet, DataParseError } from "@/data/sheet-validation";
 
 const plan = (changes: Partial<AnalyticalPlan>): AnalyticalPlan => ({
@@ -26,6 +26,9 @@ it("calculates sales revenue from matching row quantities and unit prices", () =
     [1, 10, "North", "2026-02-10"],
   ] };
   const profile = analyzeSheet(sheet);
+  const local = fallbackPlan(profile);
+  expect(local.derived?.operation).toBe("multiply");
+  expect(executePlan(sheet, validatePlan(local, profile), profile).result.numeric.find((n) => n.column === local.derived?.name)?.sum).toBe(90);
   const choice = plan({ domain: "Sales", measure: null, dimension: "Region", aggregation: "sum", derived: {
     name: "Revenue", level: "row", scale: "none", operation: "multiply", left: "Quantity", right: "Unit Price",
   }, visualizations: ["category", "trend", "distribution"] });
@@ -71,6 +74,9 @@ it("rejects invalid marketing indicators and preserves confirmed finance totals"
   expect(validatePlan(plan({ measure: "Revenue", semantics: "additive", aggregation: "sum", indicators: [
     { measure: "Cost", aggregation: "sum" },
   ] }), finance).indicators).toHaveLength(1);
+  expect(validatePlan(plan({ measure: "Revenue", semantics: "additive", aggregation: "sum", indicators: [
+    { measure: "Revenue", aggregation: "average" }, { measure: "Cost", aggregation: "sum" },
+  ] }), finance).indicators).toEqual([{ measure: "Cost", aggregation: "sum" }]);
   expect(() => validatePlan(plan({ measure: "Revenue", semantics: "additive", aggregation: "sum", indicators: [
     { measure: "Unit Price", aggregation: "sum" },
   ] }), finance)).toThrow();
@@ -109,4 +115,9 @@ it("calculates margin from compatible aggregate totals and recomputes for filter
     categoryFilter: { column: "Region", value: "North" } });
   expect(filtered.derivedKpis[0]?.value).toBe(20);
   expect(() => validatePlan({ ...choice, visualizations: ["trend"] }, profile)).toThrow();
+  expect(validatePlan({ ...choice, measure: "Revenue USD", semantics: "additive",
+    aggregation: "sum", dimension: "Region", visualizations: ["category"] }, profile).visualizations).toEqual(["category"]);
+  const profit = executePlan(sheet, { ...choice, derived: { ...choice.derived!,
+    name: "Net USD", operation: "subtract", scale: "none", left: "Revenue USD", right: "Profit USD" } }, profile);
+  expect(profit.result.derivedKpis[0]?.value).toBe(200);
 });
