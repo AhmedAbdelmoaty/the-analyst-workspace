@@ -1,7 +1,7 @@
 # The Analyst V1 progress
 
 - [x] P0: Keep the plan execution result and rendered dashboard on one canonical snapshot; prevent stale insights from appearing beside changed numbers.
-- [x] P0: Guard AI access locally and keep production AI disabled until enforceable protection exists. Actual application AI runtime remains unverified.
+- [x] P0: Guard AI access locally and keep production AI disabled until enforceable protection exists. Server-function transport and local secret visibility were verified without an external AI call; the full app-level AI request remains untested.
 - [x] P1: Improve safe data preparation, plan breadth, evidence quality, and automatic KPI/chart selection.
 - [x] P1: Verify the upload-to-dashboard journey, filter change, and targeted Arabic/mobile layout. Post-fallback UI was not revisited under the two-session limit.
 - [x] P2: Add known fixtures for sales, HR, marketing, finance, quality, CSV, and XLSX; run final focused checks.
@@ -18,3 +18,5 @@ Checkpoint 3: explicit number/date format selection in advanced controls; source
 Checkpoint 4: aggregate ratios and differences use paired, compatible totals; aggregate KPIs recalculate with filters. AI findings select typed observations, while the UI renders factual values from deterministic evidence. Invalid trend directions are rejected. Localized AI failures, consent copy, and analysis progress were refined. Sheet changes require a fresh analysis. Mocked provider retry/security checks and focused calculation tests passed; TypeScript check passed.
 
 Checkpoint 5: a real synthetic Groq plan and interpretation succeeded with 3,072 output tokens, selecting a revenue/cost/profit analysis and five validated findings. The first six external requests diagnosed strict-schema output budget and plan validation; the final two completed the workflow. The eight-request goal limit is reached. A conservative local fallback now derives quantity × unit price when supported. Final focused checks: 16 tests pass, TypeScript passes, Cloudflare production build passes. Desktop upload/filter and Arabic/mobile were inspected in two short browser sessions before the fallback change.
+
+Checkpoint 6: the live TanStack development server function rejected an unauthorized request, and a temporary diagnostic after the valid-token gate confirmed the configured Groq key is visible to the server runtime; the diagnostic was removed. The final public build contains neither the configured key nor provider/secret references. Production output compiles the AI guard to an unconditional denial. A 10,000-row/50-column synthetic analysis completed in 613 ms. Generic count × price and detected subtotal rows no longer trigger an automatic monetary total. Component checks verified fallback and aggregate KPIs after filtering. Final focused regression: 20 tests passed; TypeScript and Cloudflare production build passed.

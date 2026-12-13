@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { AnalyticsDashboard } from "@/components/dashboard/AnalyticsDashboard";
 import { LanguageProvider } from "@/i18n/LanguageProvider";
 import { analyzeSheet } from "@/analysis/engine";
+import { executePlan, fallbackPlan, validatePlan } from "@/analysis/plan";
 import type { AnalyticalPlan } from "@/analysis/plan";
 
 it("shows the execution snapshot and hides insights after a filter changes", () => {
@@ -72,4 +73,52 @@ it("shows the execution snapshot and hides insights after a filter changes", () 
   fireEvent.change(screen.getByLabelText("Category filter"), { target: { value: "A" } });
   expect(screen.queryByText("Initial finding")).not.toBeInTheDocument();
   expect(screen.getByText(/Insights reflect the initial analysis/)).toBeInTheDocument();
+});
+
+it("renders a local derived total and updates it with the category filter", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const sheet = { name: "Orders", rows: [
+    ["Quantity", "Unit Price", "Group"], [2, 5, "A"], [3, 7, "B"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  const plan = validatePlan(fallbackPlan(profile), profile);
+  const executed = executePlan(sheet, plan, profile);
+  render(
+    <LanguageProvider>
+      <AnalyticsDashboard sheet={executed.sheet} initialResult={executed.result}
+        fileName="orders.csv" sheetNames={["Orders"]} sheetIndex={0} onSheet={() => {}}
+        onReplace={() => {}} onRefine={() => {}} initialPlan={plan}
+        initialInsights={null} insightsLanguage="en" aiIssue={null} />
+    </LanguageProvider>,
+  );
+  const kpi = screen.getByText("Quantity × Unit Price · Sum").parentElement;
+  expect(kpi?.textContent).toContain("31");
+  fireEvent.change(screen.getByLabelText("Category filter"), { target: { value: "A" } });
+  expect(kpi?.textContent).toContain("10");
+  expect(kpi?.textContent).not.toContain("31");
+});
+
+it("keeps a validated aggregate margin KPI when the dashboard is filtered", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const sheet = { name: "Finance", rows: [
+    ["Revenue USD", "Profit USD", "Region"],
+    [100, 20, "North"], [200, 80, "South"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  const plan: AnalyticalPlan = {
+    domain: "Finance", rowGrain: "one record", measure: "Revenue USD", dimension: "Region",
+    aggregation: "sum", semantics: "additive", indicators: [], visualizations: ["category"],
+    derived: { name: "Profit margin", level: "aggregate", scale: "percent",
+      operation: "divide", left: "Profit USD", right: "Revenue USD" },
+    questions: [], clarification: null,
+  };
+  const executed = executePlan(sheet, validatePlan(plan, profile), profile);
+  render(<LanguageProvider><AnalyticsDashboard sheet={executed.sheet} initialResult={executed.result}
+    fileName="finance.csv" sheetNames={["Finance"]} sheetIndex={0} onSheet={() => {}}
+    onReplace={() => {}} onRefine={() => {}} initialPlan={plan} initialInsights={null}
+    insightsLanguage="en" aiIssue={null} /></LanguageProvider>);
+  const kpi = screen.getByText("Profit margin (%)").parentElement;
+  expect(kpi?.textContent).toContain("33.33");
+  fireEvent.change(screen.getByLabelText("Category filter"), { target: { value: "North" } });
+  expect(kpi?.textContent).toContain("20");
 });

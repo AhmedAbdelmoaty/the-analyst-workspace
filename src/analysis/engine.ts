@@ -357,6 +357,9 @@ export function analyzeSheet(
   if (missingCells) findings.push("missing");
   if (columns.some((c) => c.ambiguous)) findings.push("ambiguous");
   if (columns.some((c) => c.inconsistent)) findings.push("inconsistent");
+  if (validated.rows.some((row) => row.some((cell) =>
+    typeof cell === "string" && /^(total|subtotal|grand total|الإجمالي|الاجمالي|المجموع)$/i.test(cell.trim()))))
+    findings.push("summary_rows");
 
   const numeric: NumericSummary[] = [];
   for (const column of columns.filter((c) => c.kind === "numeric")) {

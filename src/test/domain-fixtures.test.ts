@@ -46,6 +46,27 @@ it("calculates sales revenue from matching row quantities and unit prices", () =
   expect(result.profile.rowCount).toBe(3);
 });
 
+it("does not turn a generic count and price into a monetary total", () => {
+  const sheet = { name: "Generic", rows: [
+    ["Count", "Unit Price", "Group"], [2, 5, "A"], [3, 7, "B"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  expect(fallbackPlan(profile).derived).toBeNull();
+  expect(() => validatePlan(plan({ aggregation: "sum", derived: {
+    name: "Total", level: "row", scale: "none", operation: "multiply",
+    left: "Count", right: "Unit Price",
+  } }), profile)).toThrow();
+});
+
+it("does not double-count a detected subtotal row", () => {
+  const sheet = { name: "Orders", rows: [
+    ["Quantity", "Unit Price", "Group"], [2, 5, "A"], [3, 7, "B"], [5, 6.2, "Total"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  expect(profile.quality.findings).toContain("summary_rows");
+  expect(fallbackPlan(profile).derived).toBeNull();
+});
+
 it("keeps HR salary nonadditive and excludes employee identifiers", () => {
   const sheet = { name: "HR", rows: [
     ["Employee ID", "Salary", "Department"], [1000001, 100, "Ops"],

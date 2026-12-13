@@ -36,15 +36,24 @@ export const planSchema = z.strictObject({
   clarification: z.string().nullable(),
 });
 export type AnalyticalPlan = z.infer<typeof planSchema>;
+const quantityLabel = /(^|[\s_-])(quantity|qty|كمية)([\s_-]|$)/i;
+const unitPriceLabel = /(unit[\s_-]*price|price[\s_-]*per[\s_-]*unit|سعر[\s_-]*الوحدة|سعر[\s_-]*للوحدة)/i;
+
+function safeRowPricePair(profile: AnalysisResult, quantity: string, price: string): boolean {
+  return quantityLabel.test(quantity) && unitPriceLabel.test(price) &&
+    profile.columns.some((column) => column.dimension) &&
+    !profile.quality.findings.includes("summary_rows");
+}
 
 /** Conservative local plan when the controlled AI demo is unavailable. */
 export function fallbackPlan(profile: AnalysisResult): AnalyticalPlan {
   const numeric = profile.columns.filter((c) => c.kind === "numeric");
   const additive = numeric.find((c) => c.semantics === "additive");
-  const quantity = numeric.find((c) => c.semantics === "count");
-  const unitPrice = numeric.find((c) => c.semantics === "unit_price");
+  const quantity = numeric.find((c) => c.semantics === "count" && quantityLabel.test(c.name));
+  const unitPrice = numeric.find((c) => c.semantics === "unit_price" && unitPriceLabel.test(c.name));
   const derivedName = quantity && unitPrice ? `${quantity.name} × ${unitPrice.name}` : "";
-  const derived = !additive && quantity && unitPrice && derivedName.length <= 60 &&
+  const derived = !additive && quantity && unitPrice &&
+    safeRowPricePair(profile, quantity.name, unitPrice.name) && derivedName.length <= 60 &&
     !profile.columns.some((c) => c.name === derivedName)
     ? { name: derivedName, level: "row" as const, scale: "none" as const,
         operation: "multiply" as const, left: quantity.name, right: unitPrice.name }
@@ -191,8 +200,8 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
     const rightSemantic = byName.get(right)?.semantics;
     const validMultiply =
       operation === "multiply" &&
-      ((leftSemantic === "count" && rightSemantic === "unit_price") ||
-        (rightSemantic === "count" && leftSemantic === "unit_price"));
+      ((leftSemantic === "count" && rightSemantic === "unit_price" && safeRowPricePair(profile, left, right)) ||
+        (rightSemantic === "count" && leftSemantic === "unit_price" && safeRowPricePair(profile, right, left)));
     const validDivide =
       operation === "divide" && leftSemantic === "additive" && rightSemantic === "count";
     const unit = (name: string) =>

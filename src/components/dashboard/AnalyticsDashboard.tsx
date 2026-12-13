@@ -159,7 +159,9 @@ export function AnalyticsDashboard({
             aggregation,
             ...(initialPlan?.derived?.level === "aggregate" &&
               !kindsOverride[initialPlan.derived.left] && !kindsOverride[initialPlan.derived.right] &&
-              !semanticsOverride[initialPlan.derived.left] && !semanticsOverride[initialPlan.derived.right] &&
+              [initialPlan.derived.left, initialPlan.derived.right].every((name) =>
+                !semanticsOverride[name] || semanticsOverride[name] ===
+                  initialResult.columns.find((column) => column.name === name)?.semantics) &&
               !numberFormats[initialPlan.derived.left] && !numberFormats[initialPlan.derived.right]
               ? { aggregateDerived: { ...initialPlan.derived,
                   level: "aggregate" as const,
@@ -569,6 +571,8 @@ export function AnalyticsDashboard({
               {t("dashboard.evidenceCount")}: {format(result.evidence.length)}
             </p>
             <p>{t("dashboard.methodNote")}</p>
+            {result.quality.findings.includes("summary_rows") &&
+              <p>{t("analysis.summaryRows")}</p>}
           </div>
         </div>
       </details>
