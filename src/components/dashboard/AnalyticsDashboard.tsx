@@ -14,6 +14,7 @@ import {
   analyzeSheet,
   safeDate,
   type Aggregation,
+  type AnalysisResult,
   type ColumnKind,
   type MeasureSemantics,
 } from "@/analysis/engine";
@@ -53,6 +54,7 @@ const semanticKeys: Record<MeasureSemantics, TranslationKey> = {
 
 export function AnalyticsDashboard({
   sheet,
+  initialResult,
   fileName,
   sheetNames,
   sheetIndex,
@@ -65,6 +67,7 @@ export function AnalyticsDashboard({
   onRefine,
 }: {
   sheet: DataSheet;
+  initialResult: AnalysisResult;
   fileName: string;
   sheetNames: string[];
   sheetIndex: number;
@@ -91,10 +94,12 @@ export function AnalyticsDashboard({
   const [categoryValue, setCategoryValue] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [context, setContext] = useState("");
-  const [objective, setObjective] = useState("");
-  const [contextDraft, setContextDraft] = useState("");
-  const [objectiveDraft, setObjectiveDraft] = useState("");
+  const [context, setContext] = useState(initialResult.evidencePackage.context ?? "");
+  const [objective, setObjective] = useState(initialResult.evidencePackage.objective ?? "");
+  const [contextDraft, setContextDraft] = useState(initialResult.evidencePackage.context ?? "");
+  const [objectiveDraft, setObjectiveDraft] = useState(
+    initialResult.evidencePackage.objective ?? "",
+  );
   const base = useMemo(
     () => analyzeSheet(sheet, kindsOverride, { semantics: semanticsOverride }),
     [sheet, kindsOverride, semanticsOverride],
@@ -105,28 +110,48 @@ export function AnalyticsDashboard({
   const selectedMeasure = numeric.find((column) => column.name === measure) ?? numeric[0];
   const selectedDimension = categories.find((column) => column.name === dimension) ?? categories[0];
   const dateName = dates[0]?.name;
+  const settingsChanged =
+    measure !== (initialPlan?.derived?.name ?? initialPlan?.measure ?? "") ||
+    dimension !== (initialPlan?.dimension ?? "") ||
+    aggregation !== (initialPlan?.aggregation ?? "count") ||
+    !!categoryValue ||
+    !!from ||
+    !!to ||
+    Object.keys(kindsOverride).length > 0 ||
+    context !== (initialResult.evidencePackage.context ?? "") ||
+    objective !== (initialResult.evidencePackage.objective ?? "") ||
+    JSON.stringify(semanticsOverride) !==
+      JSON.stringify(
+        initialPlan?.derived
+          ? { [initialPlan.derived.name]: "additive" }
+          : initialPlan?.measure && initialPlan.semantics
+            ? { [initialPlan.measure]: initialPlan.semantics }
+            : {},
+      );
   const result = useMemo(
     () =>
-      analyzeSheet(sheet, kindsOverride, {
-        semantics: semanticsOverride,
-        ...(selectedMeasure ? { measure: selectedMeasure.name } : {}),
-        ...(selectedDimension ? { dimension: selectedDimension.name } : {}),
-        aggregation,
-        ...(categoryValue && selectedDimension
-          ? { categoryFilter: { column: selectedDimension.name, value: categoryValue } }
-          : {}),
-        ...(dateName && (from || to)
-          ? {
-              dateFilter: {
-                column: dateName,
-                ...(from ? { from } : {}),
-                ...(to ? { to } : {}),
-              },
-            }
-          : {}),
-        ...(context ? { context } : {}),
-        ...(objective ? { objective } : {}),
-      }),
+      settingsChanged
+        ? analyzeSheet(sheet, kindsOverride, {
+            semantics: semanticsOverride,
+            ...(selectedMeasure ? { measure: selectedMeasure.name } : {}),
+            ...(selectedDimension ? { dimension: selectedDimension.name } : {}),
+            aggregation,
+            ...(categoryValue && selectedDimension
+              ? { categoryFilter: { column: selectedDimension.name, value: categoryValue } }
+              : {}),
+            ...(dateName && (from || to)
+              ? {
+                  dateFilter: {
+                    column: dateName,
+                    ...(from ? { from } : {}),
+                    ...(to ? { to } : {}),
+                  },
+                }
+              : {}),
+            ...(context ? { context } : {}),
+            ...(objective ? { objective } : {}),
+          })
+        : initialResult,
     [
       sheet,
       kindsOverride,
@@ -140,29 +165,14 @@ export function AnalyticsDashboard({
       to,
       context,
       objective,
+      settingsChanged,
+      initialResult,
     ],
   );
   const format = (value: number) =>
     new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
   const metric = result.numeric.find((item) => item.column === selectedMeasure?.name);
-  const insightsStale =
-    !!initialInsights &&
-    (language !== insightsLanguage ||
-      measure !== (initialPlan?.derived?.name ?? initialPlan?.measure ?? "") ||
-      dimension !== (initialPlan?.dimension ?? "") ||
-      aggregation !== (initialPlan?.aggregation ?? "count") ||
-      !!categoryValue ||
-      !!from ||
-      !!to ||
-      Object.keys(kindsOverride).length > 0 ||
-      JSON.stringify(semanticsOverride) !==
-        JSON.stringify(
-          initialPlan?.derived
-            ? { [initialPlan.derived.name]: "additive" }
-            : initialPlan?.measure && initialPlan.semantics
-              ? { [initialPlan.measure]: initialPlan.semantics }
-              : {},
-        ));
+  const insightsStale = !!initialInsights && (language !== insightsLanguage || settingsChanged);
   const category = result.categories[0];
   const trend = result.trends[0];
   const categoryOptions = selectedDimension
@@ -325,7 +335,15 @@ export function AnalyticsDashboard({
           {t("ai.unavailable")}
         </p>
       )}
-      {initialInsights && (
+      {insightsStale && (
+        <Panel title={t("ai.insights")}>
+          <p className="text-sm text-muted-foreground">{t("ai.stale")}</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={onRefine}>
+            {t("ai.refine")}
+          </Button>
+        </Panel>
+      )}
+      {initialInsights && !insightsStale && (
         <Panel title={t("ai.insights")}>
           {insightsStale && <p className="mb-2 text-xs text-muted-foreground">{t("ai.stale")}</p>}
           <p className="text-sm leading-relaxed">{initialInsights.summary}</p>

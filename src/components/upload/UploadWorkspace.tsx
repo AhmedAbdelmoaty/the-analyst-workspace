@@ -68,10 +68,10 @@ export function UploadWorkspace() {
   const selectedSheet = workbook?.sheets[sheetIndex];
 
   const handleFileSelected = (candidate: File) => {
-    requestId.current++;
-    inFlight.current = false;
     const result = validateDataFile(candidate);
     if (result.ok) {
+      requestId.current++;
+      inFlight.current = false;
       setFile(candidate);
       setSheetIndex(0);
       setLoading(false);
@@ -154,9 +154,11 @@ export function UploadWorkspace() {
             if (currentRequest !== requestId.current) return;
           }
         } catch {
+          if (currentRequest !== requestId.current) return;
           setAiIssue(true);
         }
       } else if (consent) setAiIssue(true);
+      if (currentRequest !== requestId.current) return;
       setPlan(nextPlan);
       setInsights(nextInsights);
       setInsightsLanguage(language);
@@ -182,6 +184,7 @@ export function UploadWorkspace() {
       <AnalyticsDashboard
         key={`${requestId.current}-${sheetIndex}`}
         sheet={activeSheet ?? selectedSheet}
+        initialResult={result}
         initialPlan={plan}
         initialInsights={insights}
         insightsLanguage={insightsLanguage}
