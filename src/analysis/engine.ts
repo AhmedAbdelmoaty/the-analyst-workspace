@@ -62,9 +62,11 @@ export interface CategorySummary {
 export interface TrendSummary {
   dateColumn: string;
   measure: string;
+  aggregation: "sum" | "average";
   periods: {
     period: string;
     value: number;
+    count: number;
     change: number | null;
     growthRate: number | null;
     comparisonBasis: "observed" | "none";
@@ -151,19 +153,27 @@ const normalizeDigits = (value: string) =>
     .replace(/٫/g, ".")
     .replace(/٬/g, ",");
 const missing = (value: Cell) => value == null || (typeof value === "string" && !value.trim());
+const normalizedCell = (value: Cell) => typeof value === "string" ? value.trim() : value;
 const monthIndex = (period: string) => Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7));
 function inferSemantics(name: string, sourceRows: Cell[][], index: number, headers: string[]): MeasureSemantics {
   if (/(percent|percentage|pct|margin|%|نسبة|هامش)/i.test(name)) return "percentage";
   if (/(ratio|rate|معدل)/i.test(name)) return "ratio";
   if (/(unit.price|price.per|unit cost|سعر|سعر الوحدة)/i.test(name)) return "unit_price";
   if (/(count|quantity|qty|units|عدد|كمية)/i.test(name)) return "count";
-  const flowLabel = /(^|[\s_-])(revenue|sales amount|expense|expenses|spend|cost|profit|income|turnover|إيراد|ايراد|مبيعات|مصروفات|إنفاق|انفاق|تكلفة|ربح)([\s_-]|$)/i.test(name);
+  const eventCountLabel = /(^|[\s_-])(clicks|visitors|leads|conversions|impressions|sessions|registrations|نقرات|زوار|زيارات|تحويلات|ظهور|جلسات|تسجيلات)([\s_-]|$)/i.test(name);
+  const eventCountsValid = sourceRows.length >= 2 && sourceRows.every((row) => {
+    const cell = row[index] ?? null;
+    const value = safeNumber(cell);
+    return missing(cell) || (value !== null && Number.isInteger(value) && value >= 0);
+  });
   const hasGrain = headers.some((header, i) => i !== index &&
     (DATE_NAME.test(header) || /region|department|category|segment|campaign|product|منطقة|قسم|فئة|حملة|منتج/i.test(header)));
-  const completeNumbers = sourceRows.length >= 2 && sourceRows.every((row) =>
-    missing(row[index] ?? null) || safeNumber(row[index] ?? null) !== null);
   const hasSummaryRow = sourceRows.some((row) => row.some((cell, i) => i !== index &&
     typeof cell === "string" && /^(total|subtotal|grand total|الإجمالي|الاجمالي|المجموع)$/i.test(cell.trim())));
+  if (eventCountLabel && eventCountsValid && hasGrain && !hasSummaryRow) return "count";
+  const flowLabel = /(^|[\s_-])(revenue|sales amount|expense|expenses|spend|cost|profit|income|turnover|إيراد|ايراد|مبيعات|مصروفات|إنفاق|انفاق|تكلفة|ربح)([\s_-]|$)/i.test(name);
+  const completeNumbers = sourceRows.length >= 2 && sourceRows.every((row) =>
+    missing(row[index] ?? null) || safeNumber(row[index] ?? null) !== null);
   if (flowLabel && hasGrain && completeNumbers && !hasSummaryRow) return "additive";
   // A name alone never confirms additivity.
   return "nonadditive";
@@ -296,7 +306,7 @@ function infer(
     )
   )
     return { kind: "text", ambiguous: true, inconsistent: present.length };
-  const unique = new Set(present.map(String)).size;
+  const unique = new Set(present.map((value) => String(normalizedCell(value)))).size;
   return {
     kind: unique <= Math.min(50, Math.max(2, present.length / 2)) ? "categorical" : "text",
     ambiguous: false,
@@ -343,14 +353,14 @@ export function analyzeSheet(
       inferredKind: inferred.kind,
       ambiguous: inferred.ambiguous && !overrides[name],
       missing: values.filter(missing).length,
-      unique: new Set(values.filter((v) => !missing(v)).map(String)).size,
+      unique: new Set(values.filter((v) => !missing(v)).map((value) => String(normalizedCell(value)))).size,
       inconsistent: inferred.inconsistent,
       measure: kind === "numeric",
       dimension: kind === "categorical" || kind === "date",
       ...(semantics ? { semantics } : {}),
     };
   });
-  const duplicateRows = rows.length - new Set(rows.map((row) => JSON.stringify(row))).size;
+  const duplicateRows = rows.length - new Set(rows.map((row) => JSON.stringify(row.map(normalizedCell)))).size;
   const missingCells = columns.reduce((sum, column) => sum + column.missing, 0);
   const findings: string[] = [];
   if (duplicateRows) findings.push("duplicates");
@@ -436,10 +446,10 @@ export function analyzeSheet(
   }
   const trends: TrendSummary[] = [];
   const dateColumn = columns.find((c) => c.kind === "date");
-  if (dateColumn && measure && aggregation === "sum" && measure.sum !== null) {
+  if (dateColumn && measure && (aggregation === "average" || measure.sum !== null)) {
     const dateIndex = headers.indexOf(dateColumn.name),
       measureIndex = headers.indexOf(measure.column);
-    const periods = new Map<string, number>();
+    const periods = new Map<string, { sum: number; count: number }>();
     const coverage = new Map<string, { first: string; last: string }>();
     let used = 0;
     for (const row of rows) {
@@ -447,7 +457,10 @@ export function analyzeSheet(
         value = numberAt(row[measureIndex] ?? null, measure.column);
       if (!date || value === null) continue;
       const period = date.slice(0, 7);
-      periods.set(period, (periods.get(period) ?? 0) + value);
+      const periodValues = periods.get(period) ?? { sum: 0, count: 0 };
+      periodValues.sum += value;
+      periodValues.count++;
+      periods.set(period, periodValues);
       const bounds = coverage.get(period);
       coverage.set(period, {
         first: bounds && bounds.first < date ? bounds.first : date,
@@ -455,12 +468,15 @@ export function analyzeSheet(
       });
       used++;
     }
-    const sorted = [...periods].sort(([a], [b]) => a.localeCompare(b));
+    const sorted = [...periods]
+      .map(([period, values]) => [period, aggregation === "average" ? values.sum / values.count : values.sum, values.count] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
     if (sorted.length > 1)
       trends.push({
         dateColumn: dateColumn.name,
         measure: measure.column,
-        periods: sorted.map(([period, value], i) => {
+        aggregation: aggregation === "average" ? "average" : "sum",
+        periods: sorted.map(([period, value, count], i) => {
           const prior = sorted[i - 1];
           const previous =
             prior && monthIndex(period) - monthIndex(prior[0]) === 1 ? prior[1] : undefined;
@@ -469,6 +485,7 @@ export function analyzeSheet(
           return {
             period,
             value,
+            count,
             comparisonBasis: observed ? ("observed" as const) : ("none" as const),
             firstObserved: bounds.first,
             lastObserved: bounds.last,
@@ -480,7 +497,9 @@ export function analyzeSheet(
           };
         }),
         evidenceId: addEvidence(
-          "observed_monthly_sum_and_change_no_completeness_claim",
+          aggregation === "average"
+            ? "observed_monthly_average_and_change_no_completeness_claim"
+            : "observed_monthly_sum_and_change_no_completeness_claim",
           [dateColumn.name, measure.column],
           used,
         ),
@@ -496,6 +515,7 @@ export function analyzeSheet(
   );
   if (
     latestTrend &&
+    aggregation === "sum" &&
     latestPeriod?.change !== null &&
     latestPeriod?.change !== undefined &&
     previousPeriod &&
@@ -586,15 +606,21 @@ export function analyzeSheet(
     const leftIndex = headers.indexOf(derived.left), rightIndex = headers.indexOf(derived.right);
     if (leftIndex >= 0 && rightIndex >= 0) {
       let leftTotal = 0, rightTotal = 0, used = 0;
+      const countSubset = derived.operation === "divide" &&
+        columns.find((column) => column.name === derived.left)?.semantics === "count" &&
+        columns.find((column) => column.name === derived.right)?.semantics === "count";
+      let invalidSubset = false;
       for (const row of rows) {
         const left = numberAt(row[leftIndex] ?? null, derived.left);
         const right = numberAt(row[rightIndex] ?? null, derived.right);
         if (left === null || right === null) continue;
+        if (countSubset && (!Number.isInteger(left) || !Number.isInteger(right) || left < 0 || right < 0 || left > right))
+          invalidSubset = true;
         leftTotal += left;
         rightTotal += right;
         used++;
       }
-      if (used) {
+      if (used && !invalidSubset) {
         const raw = derived.operation === "divide"
           ? rightTotal === 0 ? null : leftTotal / rightTotal
           : derived.operation === "add" ? leftTotal + rightTotal : leftTotal - rightTotal;
@@ -606,6 +632,7 @@ export function analyzeSheet(
             rowsUsed: used });
       }
     }
+    if (!derivedKpis.length) findings.push("derived_unavailable");
   }
   const countId = addEvidence("row_count", [], rows.length);
   const suggestedKpis = [

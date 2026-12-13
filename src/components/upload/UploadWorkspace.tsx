@@ -436,6 +436,8 @@ export function UploadWorkspace() {
                               ? "analysis.duplicates"
                               : finding === "summary_rows"
                                 ? "analysis.summaryRows"
+                                : finding === "derived_unavailable"
+                                  ? "analysis.derivedUnavailable"
                               : "analysis.missing",
                       ),
                     )

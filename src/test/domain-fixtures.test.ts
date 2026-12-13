@@ -67,6 +67,17 @@ it("does not double-count a detected subtotal row", () => {
   expect(fallbackPlan(profile).derived).toBeNull();
 });
 
+it("profiles trimmed category values consistently without changing the source", () => {
+  const sheet = { name: "Whitespace", rows: [
+    ["Group", "Amount"], [" A ", 2], ["A", 2], ["B", 3],
+  ] };
+  const result = analyzeSheet(sheet);
+  expect(result.quality.duplicateRows).toBe(1);
+  expect(result.columns.find((column) => column.name === "Group")?.unique).toBe(2);
+  expect(result.categories[0]?.values.find((value) => value.category === "A")?.count).toBe(2);
+  expect(sheet.rows[1]?.[0]).toBe(" A ");
+});
+
 it("keeps HR salary nonadditive and excludes employee identifiers", () => {
   const sheet = { name: "HR", rows: [
     ["Employee ID", "Salary", "Department"], [1000001, 100, "Ops"],
@@ -77,6 +88,42 @@ it("keeps HR salary nonadditive and excludes employee identifiers", () => {
   expect(result.numeric.find((n) => n.column === "Salary")?.sum).toBeNull();
   expect(result.numeric.find((n) => n.column === "Salary")?.average).toBe(200);
   expect(() => validatePlan(plan({ measure: "Salary", semantics: "additive", aggregation: "sum" }), result)).toThrow();
+});
+
+it("shows observed monthly averages without treating them as additive changes", () => {
+  const sheet = { name: "HR", rows: [
+    ["Salary", "Department", "Date"],
+    [100, "Ops", "2026-01-01"], [200, "Ops", "2026-01-10"],
+    [300, "IT", "2026-02-01"], [500, "IT", "2026-02-10"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  const choice = validatePlan(fallbackPlan(profile), profile);
+  expect(choice.aggregation).toBe("average");
+  expect(choice.visualizations).toContain("trend");
+  const result = executePlan(sheet, choice, profile).result;
+  expect(result.trends[0]?.aggregation).toBe("average");
+  expect(result.trends[0]?.periods.map((period) => period.value)).toEqual([150, 400]);
+  expect(result.trends[0]?.periods.map((period) => period.count)).toEqual([2, 2]);
+  expect(result.trends[0]?.periods[1]?.change).toBe(250);
+  expect(result.segmentChanges).toHaveLength(0);
+});
+
+it("computes a conversion rate from compatible event counts", () => {
+  const sheet = { name: "Marketing", rows: [
+    ["Visitors", "Conversions", "Campaign"],
+    [100, 10, "A"], [100, 10, "B"],
+  ] };
+  const profile = analyzeSheet(sheet);
+  expect(profile.columns.find((column) => column.name === "Visitors")?.semantics).toBe("count");
+  const choice = plan({ domain: "Marketing", aggregation: "average", derived: {
+    name: "Conversion rate", level: "aggregate", scale: "percent", operation: "divide",
+    left: "Conversions", right: "Visitors",
+  } });
+  expect(executePlan(sheet, choice, profile).result.derivedKpis[0]?.value).toBe(10);
+  const invalid = { ...sheet, rows: [sheet.rows[0]!, [10, 20, "A"], [100, 10, "B"]] };
+  const invalidResult = executePlan(invalid, choice, analyzeSheet(invalid)).result;
+  expect(invalidResult.derivedKpis).toHaveLength(0);
+  expect(invalidResult.quality.findings).toContain("derived_unavailable");
 });
 
 it("rejects invalid marketing indicators and preserves confirmed finance totals", () => {

@@ -75,7 +75,7 @@ export function fallbackPlan(profile: AnalysisResult): AnalyticalPlan {
     indicators,
     visualizations: [
       ...(dimension ? ["category" as const] : []),
-      ...(profile.columns.some((c) => c.kind === "date") && aggregation === "sum" ? ["trend" as const] : []),
+      ...(profile.columns.some((c) => c.kind === "date") && (aggregation === "sum" || !!primary) ? ["trend" as const] : []),
       ...(primary || derived ? ["distribution" as const] : []),
     ],
     questions: [],
@@ -241,8 +241,10 @@ export function validatePlan(raw: unknown, profile: AnalysisResult): AnalyticalP
   if (plan.visualizations.includes("category") && byName.get(plan.dimension ?? "")?.kind !== "categorical")
     throw new Error("Category visualization needs a dimension");
   if (plan.visualizations.includes("trend") &&
-    (!profile.columns.some((c) => c.kind === "date") || plan.aggregation !== "sum"))
-    throw new Error("Trend visualization needs dates and an additive measure");
+    (!profile.columns.some((c) => c.kind === "date") ||
+      (plan.aggregation !== "sum" && plan.aggregation !== "average") ||
+      (!plan.measure && !plan.derived)))
+    throw new Error("Trend visualization needs dates and a suitable measure");
   if (plan.visualizations.includes("correlation") && profile.columns.filter((c) => c.kind === "numeric").length < 2)
     throw new Error("Correlation visualization needs two numeric columns");
   return plan;

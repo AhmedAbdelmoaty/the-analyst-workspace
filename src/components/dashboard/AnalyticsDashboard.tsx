@@ -493,7 +493,7 @@ export function AnalyticsDashboard({
           </Panel>
         )}
         {showChart("trend") && trend && (
-          <Panel title={`${t("dashboard.trendObserved")} · ${trend.measure}`}>
+          <Panel title={`${t("dashboard.trendObserved")} · ${trend.measure} · ${t(`analysis.${trend.aggregation}`)}`}>
             <div className="h-56" dir="ltr">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={trend.periods}>
@@ -573,6 +573,8 @@ export function AnalyticsDashboard({
             <p>{t("dashboard.methodNote")}</p>
             {result.quality.findings.includes("summary_rows") &&
               <p>{t("analysis.summaryRows")}</p>}
+            {result.quality.findings.includes("derived_unavailable") &&
+              <p>{t("analysis.derivedUnavailable")}</p>}
           </div>
         </div>
       </details>
