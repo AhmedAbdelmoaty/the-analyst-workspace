@@ -2,6 +2,19 @@ import type { Cell, DataSheet } from "@/data/parse-file";
 import { validateSheet } from "@/data/sheet-validation";
 
 export type ColumnKind = "numeric" | "categorical" | "date" | "text" | "identifier";
+export type Aggregation = "sum" | "average" | "count";
+export type MeasureSemantics =
+  "additive" | "nonadditive" | "unit_price" | "percentage" | "ratio" | "count";
+export interface AnalysisOptions {
+  semantics?: Record<string, MeasureSemantics>;
+  measure?: string;
+  dimension?: string;
+  aggregation?: Aggregation;
+  categoryFilter?: { column: string; value: string };
+  dateFilter?: { column: string; from?: string; to?: string };
+  context?: string;
+  objective?: string;
+}
 export interface ColumnProfile {
   name: string;
   kind: ColumnKind;
@@ -12,6 +25,7 @@ export interface ColumnProfile {
   inconsistent: number;
   measure: boolean;
   dimension: boolean;
+  semantics?: MeasureSemantics;
 }
 export interface NumericSummary {
   column: string;
@@ -45,6 +59,13 @@ export interface CorrelationSummary {
   coefficient: number;
   evidenceId: string;
 }
+export interface SegmentChange {
+  category: string;
+  previous: number;
+  current: number;
+  change: number;
+  shareOfAbsoluteChange: number | null;
+}
 export interface Evidence {
   id: string;
   method: string;
@@ -53,13 +74,27 @@ export interface Evidence {
   rowsExcluded: number;
 }
 export interface AnalysisResult {
-  profile: { sheet: string; rowCount: number; columnCount: number };
+  profile: {
+    sheet: string;
+    rowCount: number;
+    columnCount: number;
+    blankRowsExcluded: number;
+    filteredRows: number;
+  };
   columns: ColumnProfile[];
   quality: { duplicateRows: number; missingCells: number; findings: string[] };
   numeric: NumericSummary[];
   categories: CategorySummary[];
   trends: TrendSummary[];
   correlations: CorrelationSummary[];
+  segmentChanges: {
+    dimension: string;
+    measure: string;
+    from: string;
+    to: string;
+    values: SegmentChange[];
+    evidenceId: string;
+  }[];
   suggestedKpis: { label: string; value: number; evidenceId: string }[];
   charts: {
     kind: "category" | "trend";
@@ -68,13 +103,23 @@ export interface AnalysisResult {
   }[];
   evidence: Evidence[];
   /** No source rows, categorical values, or cell contents are included. */
-  aiSummary: { rows: number; columns: { name: string; kind: ColumnKind }[]; evidence: Evidence[] };
+  evidencePackage: {
+    structure: AnalysisResult["profile"];
+    columns: ColumnProfile[];
+    quality: AnalysisResult["quality"];
+    numeric: NumericSummary[];
+    categories: CategorySummary[];
+    trends: TrendSummary[];
+    correlations: CorrelationSummary[];
+    segmentChanges: AnalysisResult["segmentChanges"];
+    evidence: Evidence[];
+    context?: string;
+    objective?: string;
+  };
 }
 
 const ID_NAME =
-  /(^|[\s_-])(id|code|sku|phone|mobile|tel|postal|zip|رقم|معرف|كود|هاتف|جوال)([\s_-]|$)/i;
-const ADDITIVE_NAME =
-  /(amount|revenue|sales|total|cost|quantity|qty|units|profit|expense|مبلغ|إيراد|مبيعات|إجمالي|تكلفة|كمية|ربح|مصروف)/i;
+  /(^|[\s_-])(id|identifier|code|sku|phone|mobile|tel|postal|zip|number|رقم|معرف|هوية|كود|رمز|هاتف|جوال|تليفون)([\s_-]|$)/i;
 const DATE_NAME = /(date|day|month|year|تاريخ|يوم|شهر|سنة)/i;
 const normalizeDigits = (value: string) =>
   value
@@ -83,6 +128,15 @@ const normalizeDigits = (value: string) =>
     .replace(/٫/g, ".")
     .replace(/٬/g, ",");
 const missing = (value: Cell) => value == null || (typeof value === "string" && !value.trim());
+const monthIndex = (period: string) => Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7));
+function inferSemantics(name: string): MeasureSemantics {
+  if (/(percent|percentage|pct|%|نسبة)/i.test(name)) return "percentage";
+  if (/(ratio|rate|معدل)/i.test(name)) return "ratio";
+  if (/(unit.price|price.per|unit cost|سعر|سعر الوحدة)/i.test(name)) return "unit_price";
+  if (/(count|quantity|qty|units|عدد|كمية)/i.test(name)) return "count";
+  // Additivity requires explicit user confirmation; a label cannot prove semantics.
+  return "nonadditive";
+}
 
 export function safeNumber(value: Cell): number | null {
   if (typeof value === "number")
@@ -134,7 +188,7 @@ export function summarizeNumbers(
         ? Math.sqrt(values.reduce((a, b) => a + (b - average) ** 2, 0) / (values.length - 1))
         : null,
     distribution: { min: sorted[0]!, q1, median: quantile(sorted, 0.5), q3, max: sorted.at(-1)! },
-    outliers: iqr === 0 ? 0 : values.filter((v) => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr).length,
+    outliers: values.filter((v) => v < q1 - 1.5 * iqr || v > q3 + 1.5 * iqr).length,
   };
 }
 
@@ -144,6 +198,18 @@ function infer(
 ): { kind: ColumnKind; ambiguous: boolean; inconsistent: number } {
   const present = values.filter((v) => !missing(v));
   if (ID_NAME.test(name)) return { kind: "identifier", ambiguous: false, inconsistent: 0 };
+  if (
+    present.length > 1 &&
+    present.every((v) => typeof v === "string" && /^0[0-9٠-٩۰-۹]{2,}$/.test(v.trim()))
+  )
+    return { kind: "identifier", ambiguous: false, inconsistent: 0 };
+  if (
+    present.length > 2 &&
+    present.every((v) => safeNumber(v) !== null) &&
+    new Set(present.map(String)).size === present.length &&
+    present.every((v) => Number.isInteger(safeNumber(v)) && Math.abs(safeNumber(v)!) >= 1e6)
+  )
+    return { kind: "identifier", ambiguous: true, inconsistent: 0 };
   const numeric = present.filter((v) => safeNumber(v) !== null).length;
   const dates = present.filter((v) => safeDate(v) !== null).length;
   if (DATE_NAME.test(name) && numeric === present.length && present.length)
@@ -168,6 +234,12 @@ function infer(
     )
   )
     return { kind: "text", ambiguous: true, inconsistent: present.length };
+  if (
+    present.some(
+      (v) => typeof v === "string" && /^[+-]?\d{1,3},\d{3}$/.test(normalizeDigits(v.trim())),
+    )
+  )
+    return { kind: "text", ambiguous: true, inconsistent: present.length };
   const unique = new Set(present.map(String)).size;
   return {
     kind: unique <= Math.min(50, Math.max(2, present.length / 2)) ? "categorical" : "text",
@@ -179,8 +251,21 @@ function infer(
 export function analyzeSheet(
   sheet: DataSheet,
   overrides: Record<string, ColumnKind> = {},
+  options: AnalysisOptions = {},
 ): AnalysisResult {
-  const { headers, rows } = validateSheet(sheet);
+  const validated = validateSheet(sheet);
+  const { headers, blankRows } = validated;
+  const rows = validated.rows.filter((row) => {
+    const category = options.categoryFilter;
+    if (category && String(row[headers.indexOf(category.column)] ?? "") !== category.value)
+      return false;
+    const date = options.dateFilter;
+    if (date) {
+      const value = safeDate(row[headers.indexOf(date.column)] ?? null);
+      if (!value || (date.from && value < date.from) || (date.to && value > date.to)) return false;
+    }
+    return true;
+  });
   const evidence: Evidence[] = [];
   const addEvidence = (method: string, columns: string[], used: number) => {
     const id = `E${evidence.length + 1}`;
@@ -191,6 +276,8 @@ export function analyzeSheet(
     const values = rows.map((row) => row[i] ?? null);
     const inferred = infer(name, values);
     const kind = overrides[name] ?? inferred.kind;
+    const semantics =
+      kind === "numeric" ? (options.semantics?.[name] ?? inferSemantics(name)) : undefined;
     return {
       name,
       kind,
@@ -201,6 +288,7 @@ export function analyzeSheet(
       inconsistent: inferred.inconsistent,
       measure: kind === "numeric",
       dimension: kind === "categorical" || kind === "date",
+      ...(semantics ? { semantics } : {}),
     };
   });
   const duplicateRows = rows.length - new Set(rows.map((row) => JSON.stringify(row))).size;
@@ -219,8 +307,7 @@ export function analyzeSheet(
       .filter((v): v is number => v !== null);
     const summary = summarizeNumbers(values);
     if (!summary) continue;
-    const additive =
-      ADDITIVE_NAME.test(column.name) && !/(rate|ratio|percent|نسبة|معدل)/i.test(column.name);
+    const additive = column.semantics === "additive";
     numeric.push({
       column: column.name,
       ...summary,
@@ -228,11 +315,19 @@ export function analyzeSheet(
       evidenceId: addEvidence("descriptive_statistics", [column.name], values.length),
     });
   }
-  const additive = numeric.find((n) => n.sum !== null);
+  const selected =
+    numeric.find((n) => n.column === options.measure) ?? numeric.find((n) => n.sum !== null);
+  const aggregation: Aggregation =
+    options.aggregation === "sum" && selected?.sum === null
+      ? "average"
+      : (options.aggregation ?? (selected?.sum != null ? "sum" : "count"));
+  const measure = aggregation === "count" ? null : selected;
   const categories: CategorySummary[] = [];
-  for (const column of columns.filter((c) => c.kind === "categorical").slice(0, 5)) {
+  for (const column of columns
+    .filter((c) => c.kind === "categorical" && (!options.dimension || c.name === options.dimension))
+    .slice(0, 5)) {
     const index = headers.indexOf(column.name),
-      measureIndex = additive ? headers.indexOf(additive.column) : -1;
+      measureIndex = measure ? headers.indexOf(measure.column) : -1;
     const groups = new Map<string, { count: number; value: number }>();
     let used = 0;
     for (const row of rows) {
@@ -248,30 +343,41 @@ export function analyzeSheet(
       used++;
     }
     if (groups.size > 50) continue;
+    if (aggregation === "average") for (const group of groups.values()) group.value /= group.count;
     const total = [...groups.values()].reduce((a, b) => a + b.value, 0);
     categories.push({
       column: column.name,
-      measure: additive?.column ?? null,
+      measure: measure?.column ?? null,
       values: [...groups]
         .map(([category, value]) => ({
           category,
           ...value,
-          percentage: total === 0 ? null : (100 * value.value) / total,
+          percentage:
+            aggregation !== "average" &&
+            total > 0 &&
+            [...groups.values()].every((g) => g.value >= 0)
+              ? (100 * value.value) / total
+              : null,
         }))
         .sort((a, b) => b.value - a.value),
       evidenceId: addEvidence(
-        measureIndex < 0 ? "category_count" : "category_sum",
-        [column.name, ...(additive ? [additive.column] : [])],
+        measureIndex < 0
+          ? "category_count"
+          : aggregation === "average"
+            ? "category_average"
+            : "category_sum",
+        [column.name, ...(measure ? [measure.column] : [])],
         used,
       ),
     });
   }
   const trends: TrendSummary[] = [];
   const dateColumn = columns.find((c) => c.kind === "date");
-  if (dateColumn && additive) {
+  if (dateColumn && measure && aggregation === "sum" && measure.sum !== null) {
     const dateIndex = headers.indexOf(dateColumn.name),
-      measureIndex = headers.indexOf(additive.column);
+      measureIndex = headers.indexOf(measure.column);
     const periods = new Map<string, number>();
+    const coverage = new Map<string, { first: string; last: string }>();
     let used = 0;
     for (const row of rows) {
       const date = safeDate(row[dateIndex] ?? null),
@@ -279,35 +385,117 @@ export function analyzeSheet(
       if (!date || value === null) continue;
       const period = date.slice(0, 7);
       periods.set(period, (periods.get(period) ?? 0) + value);
+      const bounds = coverage.get(period);
+      coverage.set(period, {
+        first: bounds && bounds.first < date ? bounds.first : date,
+        last: bounds && bounds.last > date ? bounds.last : date,
+      });
       used++;
     }
     const sorted = [...periods].sort(([a], [b]) => a.localeCompare(b));
     if (sorted.length > 1)
       trends.push({
         dateColumn: dateColumn.name,
-        measure: additive.column,
+        measure: measure.column,
         periods: sorted.map(([period, value], i) => {
-          const previous = sorted[i - 1]?.[1];
+          const prior = sorted[i - 1];
+          const previous =
+            prior && monthIndex(period) - monthIndex(prior[0]) === 1 ? prior[1] : undefined;
+          const hasFullCoverage = (month: string) => {
+            const bounds = coverage.get(month);
+            const end = new Date(
+              Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0),
+            ).getUTCDate();
+            return (
+              bounds?.first === `${month}-01` &&
+              bounds.last === `${month}-${String(end).padStart(2, "0")}`
+            );
+          };
+          const complete = hasFullCoverage(period) && !!prior && hasFullCoverage(prior[0]);
           return {
             period,
             value,
-            change: previous === undefined ? null : value - previous,
+            change: previous === undefined || !complete ? null : value - previous,
             growthRate:
-              previous === undefined || previous === 0
+              previous === undefined || previous <= 0 || !complete
                 ? null
                 : (100 * (value - previous)) / Math.abs(previous),
           };
         }),
         evidenceId: addEvidence(
           "monthly_sum_and_period_change",
-          [dateColumn.name, additive.column],
+          [dateColumn.name, measure.column],
           used,
         ),
       });
   }
   const correlations: CorrelationSummary[] = [];
-  for (let a = 0; a < numeric.length; a++)
-    for (let b = a + 1; b < numeric.length; b++) {
+  const segmentChanges: AnalysisResult["segmentChanges"] = [];
+  const latestTrend = trends[0];
+  const latestPeriod = latestTrend?.periods.at(-1);
+  const previousPeriod = latestTrend?.periods.at(-2);
+  const segmentColumn = columns.find(
+    (c) => c.kind === "categorical" && (!options.dimension || c.name === options.dimension),
+  );
+  if (
+    latestTrend &&
+    latestPeriod?.change !== null &&
+    latestPeriod?.change !== undefined &&
+    previousPeriod &&
+    segmentColumn &&
+    measure
+  ) {
+    const categoryIndex = headers.indexOf(segmentColumn.name),
+      dateIndex = headers.indexOf(latestTrend.dateColumn),
+      measureIndex = headers.indexOf(measure.column);
+    const groups = new Map<string, { previous: number; current: number }>();
+    let used = 0;
+    for (const row of rows) {
+      const period = safeDate(row[dateIndex] ?? null)?.slice(0, 7);
+      const category = row[categoryIndex],
+        value = safeNumber(row[measureIndex] ?? null);
+      if (
+        (period !== previousPeriod.period && period !== latestPeriod.period) ||
+        missing(category ?? null) ||
+        value === null
+      )
+        continue;
+      const label = String(category);
+      const group = groups.get(label) ?? { previous: 0, current: 0 };
+      if (period === previousPeriod.period) group.previous += value;
+      else group.current += value;
+      groups.set(label, group);
+      used++;
+    }
+    if (groups.size <= 50) {
+      const absoluteTotal = [...groups.values()].reduce(
+        (total, g) => total + Math.abs(g.current - g.previous),
+        0,
+      );
+      segmentChanges.push({
+        dimension: segmentColumn.name,
+        measure: measure.column,
+        from: previousPeriod.period,
+        to: latestPeriod.period,
+        values: [...groups]
+          .map(([category, g]) => ({
+            category,
+            ...g,
+            change: g.current - g.previous,
+            shareOfAbsoluteChange:
+              absoluteTotal === 0 ? null : (100 * Math.abs(g.current - g.previous)) / absoluteTotal,
+          }))
+          .sort((a, b) => Math.abs(b.change) - Math.abs(a.change)),
+        evidenceId: addEvidence(
+          "segment_absolute_change_share",
+          [segmentColumn.name, latestTrend.dateColumn, measure.column],
+          used,
+        ),
+      });
+    }
+  }
+  for (let a = 0; a < Math.min(numeric.length, 6); a++)
+    for (let b = a + 1; b < Math.min(numeric.length, 6); b++) {
       const xIndex = headers.indexOf(numeric[a]!.column),
         yIndex = headers.indexOf(numeric[b]!.column);
       const pairs = rows
@@ -340,13 +528,20 @@ export function analyzeSheet(
       .map((n) => ({ label: `sum:${n.column}`, value: n.sum!, evidenceId: n.evidenceId })),
   ];
   return {
-    profile: { sheet: sheet.name, rowCount: rows.length, columnCount: headers.length },
+    profile: {
+      sheet: sheet.name,
+      rowCount: rows.length,
+      columnCount: headers.length,
+      blankRowsExcluded: blankRows,
+      filteredRows: validated.rows.length - rows.length,
+    },
     columns,
     quality: { duplicateRows, missingCells, findings },
     numeric,
     categories,
     trends,
     correlations,
+    segmentChanges,
     suggestedKpis,
     charts: [
       ...categories.map((c) => ({
@@ -357,10 +552,61 @@ export function analyzeSheet(
       ...trends.map((t) => ({ kind: "trend" as const, evidenceId: t.evidenceId, data: t.periods })),
     ],
     evidence,
-    aiSummary: {
-      rows: rows.length,
-      columns: columns.map((c) => ({ name: c.name, kind: c.kind })),
+    evidencePackage: {
+      structure: {
+        sheet: sheet.name,
+        rowCount: rows.length,
+        columnCount: headers.length,
+        blankRowsExcluded: blankRows,
+        filteredRows: validated.rows.length - rows.length,
+      },
+      columns,
+      quality: { duplicateRows, missingCells, findings },
+      numeric,
+      categories,
+      trends,
+      correlations,
+      segmentChanges,
       evidence,
+      ...(options.context ? { context: options.context } : {}),
+      ...(options.objective ? { objective: options.objective } : {}),
     },
   };
+}
+
+/** Bounded, relevance-selected facts for future AI calls. Labels are redacted by default. */
+export function buildAiPayload(result: AnalysisResult) {
+  const payload = {
+    structure: result.profile,
+    columns: result.columns
+      .filter((c) => c.kind !== "identifier")
+      .map((c) => ({ kind: c.kind, semantics: c.semantics, missing: c.missing })),
+    quality: result.quality,
+    statistics: result.numeric.slice(0, 8),
+    categories: result.categories.slice(0, 3).map((c) => ({
+      method: result.evidence.find((e) => e.id === c.evidenceId)?.method,
+      values: c.values.slice(0, 12).map((v, i) => ({
+        segment: i + 1,
+        count: v.count,
+        value: v.value,
+        percentage: v.percentage,
+      })),
+    })),
+    trends: result.trends.slice(0, 2).map((t) => ({ ...t, periods: t.periods.slice(-36) })),
+    segmentChanges: result.segmentChanges.slice(0, 2).map((change) => ({
+      ...change,
+      values: change.values.slice(0, 12).map((value, i) => ({
+        segment: i + 1,
+        previous: value.previous,
+        current: value.current,
+        change: value.change,
+        shareOfAbsoluteChange: value.shareOfAbsoluteChange,
+      })),
+    })),
+    correlations: result.correlations.slice(0, 6),
+    evidence: result.evidence.slice(0, 30),
+  };
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > 32_768)
+    throw new Error("AI payload exceeds 32 KB");
+  return payload;
 }

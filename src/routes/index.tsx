@@ -1,9 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { AppHeader } from "@/components/layout/AppHeader";
-import { PageContainer } from "@/components/layout/PageContainer";
 import { UploadWorkspace } from "@/components/upload/UploadWorkspace";
-import { useLanguage } from "@/i18n/LanguageProvider";
 
 const TITLE = "The Analyst — AI Data Analyst";
 const DESCRIPTION =
@@ -26,23 +24,11 @@ export const Route = createFileRoute("/")({
 });
 
 function Index() {
-  const { t } = useLanguage();
-
   return (
     <div className="min-h-dvh bg-background">
       <AppHeader />
       <main>
-        <PageContainer className="flex flex-col gap-4 py-4 sm:gap-6 sm:py-6">
-          <div className="flex flex-col gap-2">
-            <h1 className="text-2xl font-semibold leading-tight text-foreground sm:text-3xl">
-              {t("hero.title")}
-            </h1>
-            <p className="max-w-2xl text-sm text-muted-foreground sm:text-base">
-              {t("hero.description")}
-            </p>
-          </div>
-          <UploadWorkspace />
-        </PageContainer>
+        <UploadWorkspace />
       </main>
     </div>
   );

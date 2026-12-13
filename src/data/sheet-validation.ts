@@ -8,7 +8,11 @@ export class DataParseError extends Error {
   }
 }
 
-export function validateSheet(sheet: DataSheet): { headers: string[]; rows: Cell[][] } {
+export function validateSheet(sheet: DataSheet): {
+  headers: string[];
+  rows: Cell[][];
+  blankRows: number;
+} {
   const [header, ...rows] = sheet.rows;
   if (
     !header ||
@@ -34,5 +38,12 @@ export function validateSheet(sheet: DataSheet): { headers: string[]; rows: Cell
   ) {
     throw new DataParseError("malformed");
   }
-  return { headers, rows: rows.map((row) => headers.map((_, i) => row[i] ?? null)) };
+  const nonblank = rows.filter((row) =>
+    row.some((value) => value != null && String(value).trim() !== ""),
+  );
+  return {
+    headers,
+    rows: nonblank.map((row) => headers.map((_, i) => row[i] ?? null)),
+    blankRows: rows.length - nonblank.length,
+  };
 }

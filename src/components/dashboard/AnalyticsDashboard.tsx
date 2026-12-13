@@ -1,0 +1,597 @@
+import { useMemo, useState } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
+  analyzeSheet,
+  safeDate,
+  type Aggregation,
+  type ColumnKind,
+  type MeasureSemantics,
+} from "@/analysis/engine";
+import { Button } from "@/components/ui/button";
+import { DashboardGrid, FilterBar, ScrollFrame } from "./DashboardGrid";
+import { Panel } from "./Panel";
+import type { DataSheet } from "@/data/parse-file";
+import { useLanguage } from "@/i18n/LanguageProvider";
+import type { TranslationKey } from "@/i18n/translations";
+import type { AnalyticalPlan } from "@/analysis/plan";
+import type { AiInterpretation } from "@/services/ai/workflow.server";
+
+const kinds: ColumnKind[] = ["numeric", "categorical", "date", "text", "identifier"];
+const semantics: MeasureSemantics[] = [
+  "additive",
+  "nonadditive",
+  "unit_price",
+  "percentage",
+  "ratio",
+  "count",
+];
+const kindKeys: Record<ColumnKind, TranslationKey> = {
+  numeric: "analysis.numeric",
+  categorical: "analysis.categorical",
+  date: "analysis.date",
+  text: "analysis.text",
+  identifier: "analysis.identifier",
+};
+const semanticKeys: Record<MeasureSemantics, TranslationKey> = {
+  additive: "dashboard.additive",
+  nonadditive: "dashboard.nonadditive",
+  unit_price: "dashboard.unitPrice",
+  percentage: "dashboard.percentage",
+  ratio: "dashboard.ratio",
+  count: "dashboard.countSemantics",
+};
+
+export function AnalyticsDashboard({
+  sheet,
+  fileName,
+  sheetNames,
+  sheetIndex,
+  onSheet,
+  onReplace,
+  initialPlan,
+  initialInsights,
+  insightsLanguage,
+  aiIssue,
+  onRefine,
+}: {
+  sheet: DataSheet;
+  fileName: string;
+  sheetNames: string[];
+  sheetIndex: number;
+  onSheet: (index: number) => void;
+  onReplace: () => void;
+  initialPlan: AnalyticalPlan | null;
+  initialInsights: AiInterpretation | null;
+  insightsLanguage: "en" | "ar";
+  aiIssue: boolean;
+  onRefine: () => void;
+}) {
+  const { t, locale, language } = useLanguage();
+  const [kindsOverride, setKinds] = useState<Record<string, ColumnKind>>({});
+  const [semanticsOverride, setSemantics] = useState<Record<string, MeasureSemantics>>(
+    initialPlan?.derived
+      ? { [initialPlan.derived.name]: "additive" }
+      : initialPlan?.measure && initialPlan.semantics
+        ? { [initialPlan.measure]: initialPlan.semantics }
+        : {},
+  );
+  const [measure, setMeasure] = useState(initialPlan?.derived?.name ?? initialPlan?.measure ?? "");
+  const [dimension, setDimension] = useState(initialPlan?.dimension ?? "");
+  const [aggregation, setAggregation] = useState<Aggregation>(initialPlan?.aggregation ?? "count");
+  const [categoryValue, setCategoryValue] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [context, setContext] = useState("");
+  const [objective, setObjective] = useState("");
+  const [contextDraft, setContextDraft] = useState("");
+  const [objectiveDraft, setObjectiveDraft] = useState("");
+  const base = useMemo(
+    () => analyzeSheet(sheet, kindsOverride, { semantics: semanticsOverride }),
+    [sheet, kindsOverride, semanticsOverride],
+  );
+  const categories = base.columns.filter((column) => column.kind === "categorical");
+  const dates = base.columns.filter((column) => column.kind === "date");
+  const numeric = base.columns.filter((column) => column.kind === "numeric");
+  const selectedMeasure = numeric.find((column) => column.name === measure) ?? numeric[0];
+  const selectedDimension = categories.find((column) => column.name === dimension) ?? categories[0];
+  const dateName = dates[0]?.name;
+  const result = useMemo(
+    () =>
+      analyzeSheet(sheet, kindsOverride, {
+        semantics: semanticsOverride,
+        ...(selectedMeasure ? { measure: selectedMeasure.name } : {}),
+        ...(selectedDimension ? { dimension: selectedDimension.name } : {}),
+        aggregation,
+        ...(categoryValue && selectedDimension
+          ? { categoryFilter: { column: selectedDimension.name, value: categoryValue } }
+          : {}),
+        ...(dateName && (from || to)
+          ? {
+              dateFilter: {
+                column: dateName,
+                ...(from ? { from } : {}),
+                ...(to ? { to } : {}),
+              },
+            }
+          : {}),
+        ...(context ? { context } : {}),
+        ...(objective ? { objective } : {}),
+      }),
+    [
+      sheet,
+      kindsOverride,
+      semanticsOverride,
+      selectedMeasure?.name,
+      selectedDimension?.name,
+      aggregation,
+      categoryValue,
+      dateName,
+      from,
+      to,
+      context,
+      objective,
+    ],
+  );
+  const format = (value: number) =>
+    new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+  const metric = result.numeric.find((item) => item.column === selectedMeasure?.name);
+  const insightsStale =
+    !!initialInsights &&
+    (language !== insightsLanguage ||
+      measure !== (initialPlan?.derived?.name ?? initialPlan?.measure ?? "") ||
+      dimension !== (initialPlan?.dimension ?? "") ||
+      aggregation !== (initialPlan?.aggregation ?? "count") ||
+      !!categoryValue ||
+      !!from ||
+      !!to ||
+      Object.keys(kindsOverride).length > 0 ||
+      JSON.stringify(semanticsOverride) !==
+        JSON.stringify(
+          initialPlan?.derived
+            ? { [initialPlan.derived.name]: "additive" }
+            : initialPlan?.measure && initialPlan.semantics
+              ? { [initialPlan.measure]: initialPlan.semantics }
+              : {},
+        ));
+  const category = result.categories[0];
+  const trend = result.trends[0];
+  const categoryOptions = selectedDimension
+    ? [
+        ...new Set(
+          sheet.rows
+            .slice(1)
+            .map((row) =>
+              String(row[base.columns.findIndex((c) => c.name === selectedDimension.name)] ?? ""),
+            )
+            .filter(Boolean),
+        ),
+      ].slice(0, 50)
+    : [];
+  const field = "h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm";
+  return (
+    <div className="container-dashboard mx-auto flex min-w-0 flex-col gap-3 py-4 sm:gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold">{t("dashboard.title")}</h1>
+          <p className="truncate text-xs text-muted-foreground" dir="auto">
+            {fileName} · {sheet.name}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={onReplace}>
+          {t("dashboard.replace")}
+        </Button>
+      </header>
+      <Panel title={t("dashboard.controls")}>
+        <FilterBar>
+          {sheetNames.length > 1 && (
+            <label className="flex flex-col gap-1 text-xs">
+              {t("analysis.sheet")}
+              <select
+                className={field}
+                value={sheetIndex}
+                onChange={(e) => onSheet(Number(e.target.value))}
+              >
+                {sheetNames.map((name, i) => (
+                  <option key={i} value={i}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </FilterBar>
+        <details className="mt-2">
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            {t("ai.advanced")}
+          </summary>
+          <FilterBar className="mt-2">
+            {numeric.length > 0 && (
+              <label className="flex flex-col gap-1 text-xs">
+                {t("dashboard.measure")}
+                <select
+                  className={field}
+                  value={selectedMeasure?.name ?? ""}
+                  onChange={(e) => setMeasure(e.target.value)}
+                >
+                  {numeric.map((column) => (
+                    <option key={column.name} value={column.name}>
+                      {column.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {categories.length > 0 && (
+              <label className="flex flex-col gap-1 text-xs">
+                {t("dashboard.dimension")}
+                <select
+                  className={field}
+                  value={selectedDimension?.name ?? ""}
+                  onChange={(e) => {
+                    setDimension(e.target.value);
+                    setCategoryValue("");
+                  }}
+                >
+                  {categories.map((column) => (
+                    <option key={column.name} value={column.name}>
+                      {column.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="flex flex-col gap-1 text-xs">
+              {t("dashboard.aggregation")}
+              <select
+                className={field}
+                value={aggregation}
+                onChange={(e) => setAggregation(e.target.value as Aggregation)}
+              >
+                <option value="count">{t("analysis.count")}</option>
+                {selectedMeasure && (
+                  <>
+                    <option value="average">{t("analysis.average")}</option>
+                    {selectedMeasure.semantics === "additive" ? (
+                      <option value="sum">{t("analysis.sum")}</option>
+                    ) : null}
+                  </>
+                )}
+              </select>
+            </label>
+          </FilterBar>
+        </details>
+        <FilterBar className="mt-2">
+          {selectedDimension && (
+            <label className="flex flex-col gap-1 text-xs">
+              {t("dashboard.categoryFilter")}
+              <select
+                className={field}
+                value={categoryValue}
+                onChange={(e) => setCategoryValue(e.target.value)}
+              >
+                <option value="">{t("dashboard.all")}</option>
+                {categoryOptions.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {dates[0] && (
+            <>
+              <label className="flex flex-col gap-1 text-xs">
+                {t("dashboard.from")}
+                <input
+                  className={field}
+                  type="date"
+                  value={from}
+                  onChange={(e) => setFrom(e.target.value)}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                {t("dashboard.to")}
+                <input
+                  className={field}
+                  type="date"
+                  value={to}
+                  onChange={(e) => setTo(e.target.value)}
+                />
+              </label>
+            </>
+          )}
+        </FilterBar>
+      </Panel>
+      {initialPlan?.clarification && (
+        <Panel title={t("ai.clarification")}>
+          <p className="text-sm">{initialPlan.clarification}</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={onRefine}>
+            {t("ai.refine")}
+          </Button>
+        </Panel>
+      )}
+      {aiIssue && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("ai.unavailable")}
+        </p>
+      )}
+      {initialInsights && (
+        <Panel title={t("ai.insights")}>
+          {insightsStale && <p className="mb-2 text-xs text-muted-foreground">{t("ai.stale")}</p>}
+          <p className="text-sm leading-relaxed">{initialInsights.summary}</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {initialInsights.findings.map((finding, index) => {
+              const numericEvidence = result.numeric.find(
+                (n) => n.evidenceId === finding.evidenceId,
+              );
+              const categoryEvidence = result.categories.find(
+                (c) => c.evidenceId === finding.evidenceId,
+              );
+              const trendEvidence = result.trends.find((c) => c.evidenceId === finding.evidenceId);
+              return (
+                <div key={index} className="rounded-md border border-border p-3 text-sm">
+                  <p className="font-medium">{finding.statement}</p>
+                  {numericEvidence && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {numericEvidence.column}: {t("analysis.average")}{" "}
+                      {format(numericEvidence.average)} · n={format(numericEvidence.count)}
+                    </p>
+                  )}
+                  {categoryEvidence && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {categoryEvidence.column}: {t("analysis.count")}{" "}
+                      {format(categoryEvidence.values.reduce((s, v) => s + v.count, 0))}
+                    </p>
+                  )}
+                  {trendEvidence && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {trendEvidence.measure}: {trendEvidence.periods.at(-1)?.period} ·{" "}
+                      {format(trendEvidence.periods.at(-1)?.value ?? 0)}
+                    </p>
+                  )}
+                  {finding.hypothesis && (
+                    <p className="mt-2 text-xs">
+                      <strong>{t("ai.hypothesis")}: </strong>
+                      {finding.hypothesis}
+                    </p>
+                  )}
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t("ai.nextStep")}: {finding.nextStep}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+          {initialInsights.limitations.length > 0 && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {t("ai.limitations")}: {initialInsights.limitations.join(" · ")}
+            </p>
+          )}
+        </Panel>
+      )}
+      <DashboardGrid layout="kpi">
+        {[
+          [t("analysis.rows"), result.profile.rowCount],
+          [t("analysis.columns"), result.profile.columnCount],
+          ...(metric
+            ? [
+                [
+                  `${selectedMeasure?.name} · ${aggregation === "sum" && metric.sum !== null ? t("analysis.sum") : t("analysis.average")}`,
+                  aggregation === "sum" && metric.sum !== null ? metric.sum : metric.average,
+                ],
+                [t("analysis.missing"), result.quality.missingCells],
+              ]
+            : [[t("analysis.missing"), result.quality.missingCells]]),
+        ].map(([label, value], i) => (
+          <Panel key={i}>
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <p className="mt-1 text-xl font-semibold">{format(Number(value))}</p>
+          </Panel>
+        ))}
+      </DashboardGrid>
+      <DashboardGrid layout="charts">
+        {category && category.values.length > 0 && (
+          <Panel
+            title={`${category.column} · ${aggregation === "count" ? t("analysis.count") : (selectedMeasure?.name ?? "")}`}
+          >
+            <div className="h-64" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={category.values.slice(0, 12)}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="category" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip formatter={(v) => format(Number(v))} />
+                  <Bar dataKey="value" fill="#A61E25" name={t("dashboard.value")} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </Panel>
+        )}
+        {trend && (
+          <Panel title={`${t("dashboard.trend")} · ${trend.measure}`}>
+            <div className="h-64" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={trend.periods}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="period" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip formatter={(v) => format(Number(v))} />
+                  <Line
+                    dataKey="value"
+                    stroke="#A61E25"
+                    strokeWidth={2}
+                    dot={false}
+                    name={trend.measure}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </Panel>
+        )}
+        {metric && (
+          <Panel title={`${t("dashboard.distribution")} · ${metric.column}`}>
+            <dl className="grid grid-cols-2 gap-2 text-sm">
+              {[
+                [t("analysis.min"), metric.min],
+                ["Q1", metric.distribution.q1],
+                [t("analysis.median"), metric.median],
+                ["Q3", metric.distribution.q3],
+                [t("analysis.max"), metric.max],
+                [t("analysis.outliers"), metric.outliers],
+              ].map(([label, value]) => (
+                <div key={String(label)}>
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="font-medium">{format(Number(value))}</dd>
+                </div>
+              ))}
+            </dl>
+          </Panel>
+        )}
+        {result.correlations.length > 0 && (
+          <Panel title={t("dashboard.correlations")}>
+            <div className="space-y-2 text-sm">
+              {result.correlations.slice(0, 6).map((item) => (
+                <p key={item.evidenceId}>
+                  {item.x} ↔ {item.y}: {format(item.coefficient)}{" "}
+                  <span className="text-muted-foreground">(n={item.count})</span>
+                </p>
+              ))}
+            </div>
+          </Panel>
+        )}
+      </DashboardGrid>
+      <details className="rounded-lg border border-border bg-card p-3">
+        <summary className="cursor-pointer text-sm font-semibold">
+          {t("analysis.quality")} · {t("dashboard.methodology")}
+        </summary>
+        <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
+          <div>
+            <p>
+              {t("analysis.duplicates")}: {format(result.quality.duplicateRows)}
+            </p>
+            <p>
+              {t("analysis.missing")}: {format(result.quality.missingCells)}
+            </p>
+            <p>
+              {t("dashboard.blankExcluded")}: {format(result.profile.blankRowsExcluded)}
+            </p>
+            <p>
+              {t("dashboard.filteredExcluded")}: {format(result.profile.filteredRows)}
+            </p>
+          </div>
+          <div>
+            <p>
+              {t("dashboard.evidenceCount")}: {format(result.evidence.length)}
+            </p>
+            <p>{t("dashboard.methodNote")}</p>
+          </div>
+        </div>
+      </details>
+      <details className="rounded-lg border border-border bg-card p-3">
+        <summary className="cursor-pointer text-sm font-semibold">
+          {t("analysis.classifications")}
+        </summary>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          {base.columns.map((column) => (
+            <div
+              key={column.name}
+              className="flex flex-wrap items-center gap-2 rounded border p-2 text-xs"
+            >
+              <span className="min-w-0 flex-1 truncate" dir="auto">
+                {column.name}
+                {column.ambiguous ? " *" : ""}
+              </span>
+              <select
+                className={field}
+                value={column.kind}
+                onChange={(e) =>
+                  setKinds({ ...kindsOverride, [column.name]: e.target.value as ColumnKind })
+                }
+              >
+                {kinds.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {t(kindKeys[kind])}
+                  </option>
+                ))}
+              </select>
+              {column.kind === "numeric" && (
+                <select
+                  className={field}
+                  value={column.semantics}
+                  onChange={(e) =>
+                    setSemantics({
+                      ...semanticsOverride,
+                      [column.name]: e.target.value as MeasureSemantics,
+                    })
+                  }
+                >
+                  {semantics.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {t(semanticKeys[kind])}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ))}
+        </div>
+      </details>
+      <details className="rounded-lg border border-border bg-card p-3">
+        <summary className="cursor-pointer text-sm font-semibold">{t("analysis.preview")}</summary>
+        <ScrollFrame className="mt-3">
+          <table className="w-full text-xs">
+            <thead>
+              <tr>
+                {base.columns.map((c) => (
+                  <th key={c.name} className="px-2 py-1 text-start">
+                    {c.name}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sheet.rows.slice(1, 6).map((row, i) => (
+                <tr key={i} className="border-t">
+                  {base.columns.map((c, j) => (
+                    <td key={c.name} className="max-w-48 truncate px-2 py-1" dir="auto">
+                      {row[j] instanceof Date ? safeDate(row[j]) : String(row[j] ?? "")}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </ScrollFrame>
+      </details>
+      <details className="rounded-lg border border-border bg-card p-3">
+        <summary className="cursor-pointer text-sm font-semibold">{t("dashboard.context")}</summary>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <input
+            className={field}
+            value={contextDraft}
+            onChange={(e) => setContextDraft(e.target.value.slice(0, 500))}
+            onBlur={() => setContext(contextDraft)}
+            placeholder={t("dashboard.context")}
+          />
+          <input
+            className={field}
+            value={objectiveDraft}
+            onChange={(e) => setObjectiveDraft(e.target.value.slice(0, 500))}
+            onBlur={() => setObjective(objectiveDraft)}
+            placeholder={t("dashboard.objective")}
+          />
+        </div>
+      </details>
+    </div>
+  );
+}

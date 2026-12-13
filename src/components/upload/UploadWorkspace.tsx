@@ -1,9 +1,18 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { analyzeSheet, type AnalysisResult, type ColumnKind } from "@/analysis/engine";
+import { AnalyticsDashboard } from "@/components/dashboard/AnalyticsDashboard";
+import {
+  analyzeSheet,
+  buildAiPayload,
+  type AnalysisResult,
+  type ColumnKind,
+} from "@/analysis/engine";
+import { executePlan, validatePlan, type AnalyticalPlan } from "@/analysis/plan";
 import { validateDataFile, type FileRejectionReason } from "@/data/file-validation";
-import type { DataWorkbook } from "@/data/parse-file";
+import type { DataSheet, DataWorkbook } from "@/data/parse-file";
+import { planAnalysis, interpretAnalysis } from "@/services/ai/workflow.functions";
+import type { AiInterpretation } from "@/services/ai/workflow.server";
 import { DataParseError, type ParseErrorCode } from "@/data/sheet-validation";
 import { useLanguage } from "@/i18n/LanguageProvider";
 import type { TranslationKey } from "@/i18n/translations";
@@ -32,7 +41,7 @@ const KIND_LABELS: Record<ColumnKind, TranslationKey> = {
 };
 
 export function UploadWorkspace() {
-  const { t, locale } = useLanguage();
+  const { t, locale, language } = useLanguage();
   const [file, setFile] = useState<File | null>(null);
   // Stored as a reason, not text, so the message follows the selected language.
   const [rejection, setRejection] = useState<FileRejectionReason | null>(null);
@@ -43,20 +52,43 @@ export function UploadWorkspace() {
   const [loading, setLoading] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, ColumnKind>>({});
   const [confirmed, setConfirmed] = useState(false);
+  const [context, setContext] = useState("");
+  const [objective, setObjective] = useState("");
+  const [demoToken, setDemoToken] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [aiIssue, setAiIssue] = useState(false);
+  const [plan, setPlan] = useState<AnalyticalPlan | null>(null);
+  const [insights, setInsights] = useState<AiInterpretation | null>(null);
+  const [activeSheet, setActiveSheet] = useState<DataSheet | null>(null);
+  const requestId = useRef(0);
+  const inFlight = useRef(false);
+  const [insightsLanguage, setInsightsLanguage] = useState(language);
   const number = (value: number) =>
     new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
   const selectedSheet = workbook?.sheets[sheetIndex];
 
   const handleFileSelected = (candidate: File) => {
+    requestId.current++;
+    inFlight.current = false;
     const result = validateDataFile(candidate);
     if (result.ok) {
       setFile(candidate);
+      setSheetIndex(0);
+      setLoading(false);
       setRejection(null);
       setWorkbook(null);
       setResult(null);
       setError(null);
       setOverrides({});
       setConfirmed(false);
+      setPlan(null);
+      setInsights(null);
+      setActiveSheet(null);
+      setAiIssue(false);
+      setConsent(false);
+      setDemoToken("");
+      setContext("");
+      setObjective("");
     } else {
       // A rejected file never replaces a valid one that is already selected.
       setRejection(result.reason);
@@ -64,34 +96,154 @@ export function UploadWorkspace() {
   };
 
   const runAnalysis = async () => {
-    if (!file || loading) return;
+    if (!file || inFlight.current) return;
+    inFlight.current = true;
     setLoading(true);
+    const currentRequest = ++requestId.current;
     setError(null);
     try {
       const { parseDataFile } = await import("@/data/parse-file");
       const parsed = workbook ?? (await parseDataFile(file));
+      if (currentRequest !== requestId.current) return;
       setWorkbook(parsed);
       const sheet = parsed.sheets[sheetIndex];
       if (!sheet) throw new DataParseError("empty");
-      setResult(analyzeSheet(sheet, overrides));
+      const base = analyzeSheet(sheet, overrides, {
+        context: context.slice(0, 500),
+        objective: objective.slice(0, 500),
+      });
+      let nextResult = base;
+      let nextSheet = sheet;
+      let nextPlan: AnalyticalPlan | null = null;
+      let nextInsights: AiInterpretation | null = null;
+      if (consent && demoToken.length >= 16) {
+        try {
+          const profile = {
+            structure: base.profile,
+            columns: base.columns
+              .filter((c) => c.kind !== "identifier")
+              .map((c) => ({
+                name: c.name,
+                kind: c.kind,
+                semantics: c.semantics ?? null,
+                missing: c.missing,
+                unique: c.unique,
+                ambiguous: c.ambiguous,
+              })),
+            statistics: base.numeric.slice(0, 8).map((n) => ({
+              column: n.column,
+              count: n.count,
+              average: n.average,
+              min: n.min,
+              max: n.max,
+            })),
+            context: context.slice(0, 500),
+            objective: objective.slice(0, 500),
+          };
+          const proposed = await planAnalysis({ data: { token: demoToken, language, profile } });
+          if (currentRequest !== requestId.current) return;
+          nextPlan = validatePlan(proposed, base);
+          const executed = executePlan(sheet, nextPlan, base, context, objective);
+          nextResult = executed.result;
+          nextSheet = executed.sheet;
+          if (!nextPlan.clarification) {
+            const evidence = buildAiPayload(nextResult);
+            nextInsights = await interpretAnalysis({
+              data: { token: demoToken, language, evidence },
+            });
+            if (currentRequest !== requestId.current) return;
+          }
+        } catch {
+          setAiIssue(true);
+        }
+      } else if (consent) setAiIssue(true);
+      setPlan(nextPlan);
+      setInsights(nextInsights);
+      setInsightsLanguage(language);
+      setActiveSheet(nextSheet);
+      setResult(nextResult);
       setConfirmed(false);
     } catch (cause) {
+      if (currentRequest !== requestId.current) return;
       setResult(null);
       setError(
         cause instanceof DataParseError ? PARSE_MESSAGES[cause.code] : "error.parseMalformed",
       );
     } finally {
-      setLoading(false);
+      if (currentRequest === requestId.current) {
+        inFlight.current = false;
+        setLoading(false);
+      }
     }
   };
 
+  if (file && selectedSheet && result)
+    return (
+      <AnalyticsDashboard
+        key={`${requestId.current}-${sheetIndex}`}
+        sheet={activeSheet ?? selectedSheet}
+        initialPlan={plan}
+        initialInsights={insights}
+        insightsLanguage={insightsLanguage}
+        aiIssue={aiIssue}
+        onRefine={() => {
+          setResult(null);
+          setPlan(null);
+          setInsights(null);
+          setActiveSheet(null);
+        }}
+        fileName={file.name}
+        sheetNames={workbook!.sheets.map((s) => s.name)}
+        sheetIndex={sheetIndex}
+        onSheet={(next) => {
+          setSheetIndex(next);
+          setPlan(null);
+          setInsights(null);
+          setActiveSheet(null);
+          setAiIssue(false);
+          setResult(null);
+          setError(null);
+          try {
+            setResult(analyzeSheet(workbook!.sheets[next]!));
+          } catch (cause) {
+            setError(
+              cause instanceof DataParseError ? PARSE_MESSAGES[cause.code] : "error.parseMalformed",
+            );
+          }
+        }}
+        onReplace={() => {
+          requestId.current++;
+          inFlight.current = false;
+          setFile(null);
+          setSheetIndex(0);
+          setWorkbook(null);
+          setResult(null);
+          setError(null);
+          setOverrides({});
+          setLoading(false);
+          setPlan(null);
+          setInsights(null);
+          setActiveSheet(null);
+          setAiIssue(false);
+        }}
+      />
+    );
+
   return (
-    <section className="rounded-lg border border-border bg-card p-3 sm:p-4">
+    <section className="container-workspace mx-auto my-4 rounded-lg border border-border bg-card p-3 sm:my-6 sm:p-4">
       <FileDropzone
         file={file}
         onFileSelected={handleFileSelected}
         onFileRemoved={() => {
+          requestId.current++;
+          inFlight.current = false;
           setFile(null);
+          setSheetIndex(0);
+          setLoading(false);
+          setPlan(null);
+          setInsights(null);
+          setActiveSheet(null);
+          setAiIssue(false);
           setRejection(null);
           setWorkbook(null);
           setResult(null);
@@ -101,6 +253,49 @@ export function UploadWorkspace() {
         }}
         errorMessage={rejection ? t(REJECTION_MESSAGES[rejection]) : null}
       />
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 text-sm">
+          {t("dashboard.context")}
+          <input
+            className="h-10 rounded-md border border-input bg-background px-3"
+            value={context}
+            maxLength={500}
+            onChange={(e) => setContext(e.target.value)}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          {t("dashboard.objective")}
+          <input
+            className="h-10 rounded-md border border-input bg-background px-3"
+            value={objective}
+            maxLength={500}
+            onChange={(e) => setObjective(e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="mt-3 rounded-md bg-muted p-3 text-sm">
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            checked={consent}
+            onChange={(e) => setConsent(e.target.checked)}
+            className="mt-1"
+          />
+          {t("ai.consent")}
+        </label>
+        {consent && (
+          <label className="mt-2 flex flex-col gap-1">
+            {t("ai.demoToken")}
+            <input
+              type="password"
+              autoComplete="off"
+              className="h-9 rounded-md border border-input bg-background px-3"
+              value={demoToken}
+              onChange={(e) => setDemoToken(e.target.value)}
+            />
+          </label>
+        )}
+      </div>
 
       <div className="mt-4 flex flex-col gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:gap-3">
         <Button
