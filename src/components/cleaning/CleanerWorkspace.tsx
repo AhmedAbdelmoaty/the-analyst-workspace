@@ -6,9 +6,10 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { validateDataFile } from "@/data/file-validation";
 import { DataParseError } from "@/data/sheet-validation";
 import { ingestFile } from "@/data/cleaning/ingest";
-import { applyManualDecision, cleanTable, hasVerifiedTotalRule, hasVerifiedUniqueRule, issueCounts } from "@/data/cleaning/engine";
+import { applyManualDecision, cleanTable, hasVerifiedTotalRule, issueCounts } from "@/data/cleaning/engine";
 import { cleanedFilename, exportCleanedXlsx } from "@/data/cleaning/export";
-import { applyCleaningPlan, buildCleaningEvidence, resolvePlannedCandidate } from "@/data/cleaning/plan";
+import { runCleaningAgent } from "@/data/cleaning/workflow";
+import { verifyCleaning } from "@/data/cleaning/tools";
 import type { CleaningResult, CleaningSession, TableCandidate, QualityIssue } from "@/data/cleaning/types";
 import type { Cell } from "@/data/parse-file";
 import { planCleaning } from "@/services/ai/cleaning.functions";
@@ -22,6 +23,7 @@ const yieldPaint = () => new Promise<void>(resolve => requestAnimationFrame(() =
 const issueMessage = (message: string, t: (key: TranslationKey) => string) => message.startsWith("cleaner.issue") ? t(message as TranslationKey) : message;
 const displayValue = (value: Cell | undefined, locale: string) => value instanceof Date
   ? new Intl.DateTimeFormat(locale, { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" }).format(value)
+  : typeof value === "number" ? new Intl.NumberFormat(locale, { maximumFractionDigits: 8 }).format(value)
   : value == null || value === "" ? "—" : String(value);
 
 function Preview({ result, session }: { result: CleaningResult; session: CleaningSession }) {
@@ -65,12 +67,30 @@ function ReviewIssue({ item, result, onDecision }: { item: QualityIssue; result:
   </div>;
 }
 
+function ReviewGroup({ items, result, onDecision, onBulk }: { items: QualityIssue[]; result: CleaningResult; onDecision: (id: string, decision: "approve" | "preserve" | "value", value?: string) => void; onBulk: (ids: string[], decision: "approve" | "preserve") => void }) {
+  const { t } = useLanguage();
+  const [visible, setVisible] = useState(12);
+  const first = items[0]!;
+  const compatible = items.length > 1 && items.every(item => item.proposed !== undefined && item.kind === first.kind && item.column === first.column && String(item.proposed) === String(first.proposed));
+  return <details className="rounded-md border border-border bg-card p-3">
+    <summary className="cursor-pointer text-sm font-medium"><span dir="auto">{first.group === "incomplete_records" ? t("cleaner.incompleteRows") : first.column === undefined ? t("cleaner.row") : result.headers[first.column]}</span> · {issueMessage(first.message, t)} <span className="text-muted-foreground">({items.length})</span></summary>
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap gap-2">
+        {compatible ? <Button size="sm" variant="outline" onClick={() => onBulk(items.map(item => item.id), "approve")}>{t("cleaner.applyGroup")}</Button> : null}
+        {items.length > 1 && items.some(item => !item.kept) ? <Button size="sm" variant="ghost" onClick={() => onBulk(items.map(item => item.id), "preserve")}>{t("cleaner.keepGroup")}</Button> : null}
+      </div>
+      {items.slice(0, visible).map(item => <ReviewIssue key={item.id} item={item} result={result} onDecision={onDecision} />)}
+      {items.length > visible ? <Button size="sm" variant="outline" onClick={() => setVisible(n => n + 20)}>{t("cleaner.showMore")}</Button> : null}
+    </div>
+  </details>;
+}
+
 export function CleanerWorkspace() {
   const { t, language, locale } = useLanguage();
   const [file, setFile] = useState<File | null>(null);
   const [context, setContext] = useState("");
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
-  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [privacyReady, setPrivacyReady] = useState(false);
   const [stage, setStage] = useState<Stage | null>(null);
   const [session, setSession] = useState<CleaningSession | null>(null);
   const [candidateId, setCandidateId] = useState("");
@@ -80,20 +100,23 @@ export function CleanerWorkspace() {
   const [blob, setBlob] = useState<Blob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
-  const [visibleReviews, setVisibleReviews] = useState(30);
   const runId = useRef(0);
+  const processing = useRef(false);
+  const operationId = useRef(crypto.randomUUID());
   const active = (id: number) => id === runId.current;
-  useEffect(() => { try { setPrivacyAccepted(localStorage.getItem(PRIVACY_KEY) === "accepted"); } catch { /* session only */ } }, []);
+  useEffect(() => { try { setPrivacyAccepted(localStorage.getItem(PRIVACY_KEY) === "accepted"); } catch { /* session only */ } setPrivacyReady(true); }, []);
   useEffect(() => () => { runId.current++; }, []);
-  const reset = () => { runId.current++; setFile(null); setSession(null); setResult(null); setBlob(null); setHistory([]); setStage(null); setChoosing(false); setCandidateId(""); setError(null); setRetryable(false); setContext(""); setVisibleReviews(30); };
+  const reset = () => { runId.current++; processing.current = false; operationId.current = crypto.randomUUID(); setFile(null); setSession(null); setResult(null); setBlob(null); setHistory([]); setStage(null); setChoosing(false); setCandidateId(""); setError(null); setRetryable(false); setContext(""); };
   const fileError = (code: string) => {
     const keys: Record<string, TranslationKey> = { "unsupported-format": "error.unsupportedFormat", "empty-file": "error.emptyFile", "file-too-large": "error.fileTooLarge", malformed: "error.parseMalformed", empty: "error.parseEmpty", headers: "error.parseHeaders", limits: "error.parseLimits", unsupported: "error.parseUnsupported", NO_TABULAR_DATA: "cleaner.noTable" };
     return t(keys[code] ?? "cleaner.error");
   };
   const onFile = (next: File) => { reset(); const valid = validateDataFile(next); if (valid.ok) setFile(next); else setError(fileError(valid.reason)); };
   const process = async (selected?: TableCandidate, existing?: CleaningSession, skipAi = false) => {
-    if (!file || stage) return;
+    if (!file || stage || processing.current) return;
+    processing.current = true;
     const id = ++runId.current;
+    const currentOperationId = operationId.current;
     setError(null); setResult(null); setChoosing(false);
     try {
       setStage("cleaner.checking"); await yieldPaint();
@@ -101,54 +124,61 @@ export function CleanerWorkspace() {
       setSession(currentSession);
       const top = selected ?? currentSession.candidates[0];
       if (!top) throw new Error("NO_TABULAR_DATA");
-      setStage("cleaner.detecting"); await yieldPaint();
-      const options = { verifiedTotalRule: hasVerifiedTotalRule(context) };
-      let cleaned = cleanTable(currentSession.workbook, top, options); if (!active(id)) return;
-      setStage("cleaner.repairing"); await yieldPaint();
-      if (!skipAi) {
-        let response: Awaited<ReturnType<typeof planCleaning>>;
-        try { response = await planCleaning({ data: { language, evidence: buildCleaningEvidence(currentSession, cleaned, context) } }); }
-        catch { response = { ok: false, code: "request_unavailable" }; }
+      let cleaned: CleaningResult;
+      if (skipAi) {
+        setStage("cleaner.detecting"); await yieldPaint();
+        cleaned = { ...cleanTable(currentSession.workbook, top, { verifiedTotalRule: hasVerifiedTotalRule(context) }), aiStatus: "unavailable" };
+      } else {
+        const operation = await runCleaningAgent(currentSession, context,
+          evidence => planCleaning({ data: { language, evidence, operationId: currentOperationId } }),
+          selected,
+          next => { if (active(id)) setStage(`cleaner.${next}` as Stage); });
         if (!active(id)) return;
-        if (response.ok) {
-          try {
-            const chosen = resolvePlannedCandidate(currentSession, response.plan);
-            const uniqueColumn = response.plan.uniqueness.verified && hasVerifiedUniqueRule(context, response.plan.uniqueness.column) ? response.plan.uniqueness.column : undefined;
-            cleaned = cleanTable(currentSession.workbook, chosen, { ...options, ...(uniqueColumn ? { verifiedUniqueColumn: uniqueColumn } : {}) });
-            cleaned = applyCleaningPlan(cleaned, response.plan, currentSession).result;
-            setRetryable(false);
-          } catch {
-            console.warn("cleaner_plan_rejected");
-            cleaned = { ...cleaned, aiStatus: "unavailable" };
-            setRetryable(false);
-          }
-        } else { console.warn("cleaner_plan_status", response.code); cleaned = { ...cleaned, aiStatus: "unavailable" }; setRetryable(["rate_limited", "network_error", "timeout", "provider_error", "invalid_response", "request_unavailable"].includes(response.code)); }
-      } else cleaned = { ...cleaned, aiStatus: "unavailable" };
+        cleaned = operation.result;
+        console.info("cleaner_agent_planning_calls", operation.planningCalls);
+        if (operation.failureCode) console.warn("cleaner_plan_status", operation.failureCode);
+        setRetryable(operation.planningCalls < 3 && ["rate_limited", "network_error", "timeout", "provider_error", "invalid_response", "request_unavailable"].includes(operation.failureCode ?? ""));
+      }
       const plausible = currentSession.candidates.filter(c => c.score >= (currentSession.candidates[0]?.score ?? Infinity) * 0.9);
       if (cleaned.aiStatus === "unavailable" && !selected && plausible.length > 1) {
         setCandidateId(top.id); setChoosing(true); setStage(null); return;
       }
       setStage("cleaner.verifying"); await yieldPaint();
-      if (!cleaned.rows.length || cleaned.headers.length !== cleaned.columns.length || cleaned.rows.some(r => r.values.length !== cleaned.headers.length)) throw new Error("INVALID_CLEANED_DATA");
+      if (!cleaned.rows.length || !verifyCleaning(currentSession, cleaned).ok) throw new Error("INVALID_CLEANED_DATA");
       setStage("cleaner.preparing"); await yieldPaint();
       const nextBlob = await exportCleanedXlsx(cleaned); if (!active(id)) return;
       setResult(cleaned); setBlob(nextBlob); setHistory([]); setStage(null);
     } catch (cause) { if (active(id)) { setStage(null); setError(fileError(cause instanceof DataParseError ? cause.code : cause instanceof Error ? cause.message : "")); } }
+    finally { if (active(id)) processing.current = false; }
   };
-  const start = () => { if (!file) return; if (!privacyAccepted) { setPrivacyOpen(true); return; } void process(); };
-  const approvePrivacy = () => { try { localStorage.setItem(PRIVACY_KEY, "accepted"); } catch { /* session only */ } setPrivacyAccepted(true); setPrivacyOpen(false); void process(); };
+  const start = () => { if (file && privacyAccepted) void process(); };
+  const approvePrivacy = () => { try { localStorage.setItem(PRIVACY_KEY, "accepted"); } catch { /* session only */ } setPrivacyAccepted(true); };
   const download = () => { if (!blob || !file) return; const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = cleanedFilename(file.name); link.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000); };
   const decide = async (id: string, kind: "approve" | "preserve" | "value", value?: string) => {
     if (!result) return;
     try { const next = applyManualDecision(result, id, kind, value); const nextBlob = await exportCleanedXlsx(next); setHistory(h => [...h, result]); setResult(next); setBlob(nextBlob); setError(null); }
     catch { setError(t("cleaner.reviewError")); }
   };
+  const decideMany = async (ids: string[], decision: "approve" | "preserve") => {
+    if (!result) return;
+    try {
+      const next = ids.reduce((current, id) => applyManualDecision(current, id, decision), result);
+      const nextBlob = await exportCleanedXlsx(next);
+      setHistory(h => [...h, result]); setResult(next); setBlob(nextBlob); setError(null);
+    } catch { setError(t("cleaner.reviewError")); }
+  };
   const undo = async () => { const previous = history.at(-1); if (!previous) return; setResult(previous); setBlob(await exportCleanedXlsx(previous)); setHistory(h => h.slice(0, -1)); };
   const remaining = result?.issues.filter(item => item.policy !== "automatic") ?? [];
+  const groups = [...remaining.reduce((map, item) => {
+    const key = item.group === "incomplete_records" ? item.group : `${item.kind}:${item.column ?? -1}:${item.group ?? ""}`;
+    map.set(key, [...(map.get(key) ?? []), item]);
+    return map;
+  }, new Map<string, QualityIssue[]>()).values()];
   const counts = result ? issueCounts(result) : { found: 0, fixed: 0, review: 0 };
 
   return <PageContainer width="workspace" className="py-6 sm:py-10">
-    {!result && !stage && !choosing ? <section className="mx-auto max-w-[900px] space-y-5">
+    {privacyReady && !privacyAccepted ? <section className="mx-auto max-w-md space-y-4 rounded-md border border-border bg-card p-6"><h1 className="text-xl font-semibold">{t("cleaner.privacyTitle")}</h1><p className="text-sm leading-6 text-muted-foreground">{t("cleaner.privacyBody")}</p><Button onClick={approvePrivacy}>{t("cleaner.privacyContinue")}</Button></section> : null}
+    {privacyAccepted && !result && !stage && !choosing ? <section className="mx-auto max-w-[900px] space-y-5">
       <div><h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("cleaner.title")}</h1><p className="mt-2 text-sm text-muted-foreground">{t("cleaner.description")}</p></div>
       <div className="space-y-4 rounded-md border border-border bg-card p-4 sm:p-6">
         <FileDropzone file={file} onFileSelected={onFile} onFileRemoved={reset} errorMessage={error} />
@@ -156,7 +186,6 @@ export function CleanerWorkspace() {
         <Button type="button" onClick={start} disabled={!file} className="h-11 w-full sm:w-auto">{t("cleaner.action")}</Button>
       </div>
     </section> : null}
-    {privacyOpen ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"><div role="dialog" aria-modal="true" aria-labelledby="privacy-title" className="w-full max-w-md space-y-4 rounded-lg bg-card p-5 shadow-xl"><h2 id="privacy-title" className="text-lg font-semibold">{t("cleaner.privacyTitle")}</h2><p className="text-sm leading-6 text-muted-foreground">{t("cleaner.privacyBody")}</p><div className="flex flex-wrap gap-2"><Button onClick={approvePrivacy}>{t("cleaner.privacyContinue")}</Button><Button variant="outline" onClick={() => setPrivacyOpen(false)}>{t("cleaner.privacyCancel")}</Button></div></div></div> : null}
     {choosing && session && !stage ? <section className="space-y-4"><h1 className="text-xl font-semibold">{t("cleaner.chooseTable")}</h1><div className="space-y-2">{session.candidates.filter(c => c.score >= (session.candidates[0]?.score ?? Infinity) * 0.9).map(c => <label key={c.id} className="block cursor-pointer rounded-md border border-border bg-card p-3 text-sm"><span className="flex items-center gap-2"><input type="radio" name="candidate" checked={candidateId === c.id} onChange={() => setCandidateId(c.id)} className="accent-primary" /><strong dir="auto">{c.sheet}</strong><span className="text-muted-foreground">· {c.lastDataRow - c.firstDataRow + 1} {t("cleaner.rows")}</span></span><span className="mt-1 block truncate ps-6 text-xs text-muted-foreground" dir="auto">{c.preview[0]?.join(" · ")}</span></label>)}</div><Button onClick={() => { const chosen = session.candidates.find(c => c.id === candidateId); if (chosen) void process(chosen, session, true); }}>{t("cleaner.continue")}</Button></section> : null}
     {stage ? <section className="mx-auto max-w-xl rounded-md border border-border bg-card p-6" aria-live="polite"><div className="mb-4 flex items-center gap-2"><FileSpreadsheet className="size-5 text-primary" /><h1 className="text-lg font-semibold">{t("cleaner.action")}</h1></div><ol className="space-y-2">{stages.map((step, i) => <li key={step} className={`flex items-center gap-2 text-sm ${stages.indexOf(stage) === i ? "font-semibold text-primary" : stages.indexOf(stage) > i ? "text-foreground" : "text-muted-foreground"}`}><span className="flex size-5 items-center justify-center rounded-full border border-current text-xs">{stages.indexOf(stage) > i ? "✓" : i + 1}</span>{t(step)}</li>)}</ol></section> : null}
     {result && session && file && !stage ? <section className="mx-auto max-w-[900px] space-y-4">
@@ -164,7 +193,7 @@ export function CleanerWorkspace() {
       <div className="grid grid-cols-3 gap-2">{([["cleaner.detected", counts.found], ["cleaner.fixed", counts.fixed], ["cleaner.unresolved", counts.review]] as const).map(([key, count]) => <div key={key} className="rounded-md border border-border bg-card p-3 text-center"><div className="text-xl font-semibold tabular-nums">{count.toLocaleString(locale)}</div><div className="text-xs text-muted-foreground">{t(key)}</div></div>)}</div>
       <div className="text-center"><Button onClick={download} className="h-11 w-full sm:w-auto"><Download className="me-2 size-4" />{t("cleaner.download")}</Button><p className="mt-2 text-xs text-muted-foreground">{t("cleaner.scope")}</p></div>
       <Preview result={result} session={session} />
-      {remaining.length ? <details className="rounded-md border border-border bg-card p-4"><summary className="cursor-pointer text-sm font-medium">{t("cleaner.review")} ({remaining.length})</summary><div className="mt-3 space-y-2">{remaining.slice(0, visibleReviews).map(item => <ReviewIssue key={item.id} item={item} result={result} onDecision={(id, decision, value) => void decide(id, decision, value)} />)}{remaining.length > visibleReviews ? <Button size="sm" variant="outline" onClick={() => setVisibleReviews(n => n + 30)}>{t("cleaner.showMore")}</Button> : null}</div></details> : null}
+      {remaining.length ? <details className="rounded-md border border-border bg-card p-4"><summary className="cursor-pointer text-sm font-medium">{t("cleaner.review")} ({remaining.length})</summary><div className="mt-3 space-y-2">{groups.map((items, index) => <ReviewGroup key={`${items[0]?.kind}:${items[0]?.column}:${index}`} items={items} result={result} onDecision={(id, decision, value) => void decide(id, decision, value)} onBulk={(ids, decision) => void decideMany(ids, decision)} />)}</div></details> : null}
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       {history.length ? <Button variant="ghost" size="sm" onClick={() => void undo()}><RotateCcw className="me-2 size-4" />{t("cleaner.undo")}</Button> : null}
       <div className="border-t border-border pt-3 text-center"><Button variant="outline" onClick={reset}>{t("cleaner.another")}</Button></div>

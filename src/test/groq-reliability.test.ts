@@ -38,3 +38,11 @@ it("uses at most one retry for a short transient provider error", async () => {
   expect(result).toEqual({ ok: true });
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
+
+it("honors the cleaner's single-attempt budget", async () => {
+  process.env["GROQ_API_KEY"] = "test-only";
+  const fetchMock = vi.fn().mockResolvedValue(new Response("", { status: 503 }));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(new GroqInsightProvider().generateInsights({ ...request, maxAttempts: 1 })).rejects.toMatchObject({ code: "provider_error" });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});

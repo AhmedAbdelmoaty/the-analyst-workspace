@@ -122,9 +122,11 @@ export class GroqInsightProvider<
     request.signal?.addEventListener("abort", onCallerAbort, { once: true });
     if (request.signal?.aborted) controller.abort();
     try {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < (request.maxAttempts ?? 2); attempt++) {
         let response: Response;
+        const started = Date.now();
         try {
+          if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_request");
           response = await fetch(URL, {
             method: "POST",
             headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -132,13 +134,15 @@ export class GroqInsightProvider<
             signal: controller.signal,
           });
         } catch {
+          if (request.schemaName === "cleaning_plan") console.warn("cleaner_groq_transport_failure", Date.now() - started);
           if (controller.signal.aborted) throw new AiServiceError("timeout");
-          if (attempt === 0 && Date.now() + 250 < deadline) {
+          if (attempt === 0 && (request.maxAttempts ?? 2) > 1 && Date.now() + 250 < deadline) {
             await pause(250, controller.signal);
             continue;
           }
           throw new AiServiceError("network_error");
         }
+        if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_http", response.status, Date.now() - started);
         if (!response.ok) {
           const error = classify(response);
           const retryMs =
@@ -147,7 +151,7 @@ export class GroqInsightProvider<
               : error.code === "provider_error"
                 ? 250
                 : undefined;
-          if (attempt === 0 && retryMs !== undefined && retryMs < deadline - Date.now()) {
+          if (attempt === 0 && (request.maxAttempts ?? 2) > 1 && retryMs !== undefined && retryMs < deadline - Date.now()) {
             await response.body?.cancel().catch(() => undefined);
             await pause(retryMs, controller.signal);
             continue;
@@ -155,12 +159,20 @@ export class GroqInsightProvider<
           throw error;
         }
         let content: unknown;
+        let phase = "response_body";
+        let finishReason = "unknown";
         try {
           const payload = JSON.parse(await readBounded(response));
+          finishReason = String(payload?.choices?.[0]?.finish_reason ?? "unknown").slice(0, 24);
+          phase = "response_content";
           content = payload?.choices?.[0]?.message?.content;
           if (typeof content !== "string") throw new Error();
-          return request.validate(JSON.parse(content));
+          phase = "response_json";
+          const parsed = JSON.parse(content);
+          phase = "schema_validation";
+          return request.validate(parsed);
         } catch {
+          if (request.schemaName === "cleaning_plan") console.warn("cleaner_invalid_response", phase, finishReason);
           if (controller.signal.aborted) throw new AiServiceError("timeout");
           throw new AiServiceError("invalid_response");
         }

@@ -23,4 +23,5 @@ export interface StructuredInsightRequest<TResults, TInsights> extends InsightRe
   validate: (value: unknown) => TInsights;
   reasoningEffort?: "low" | "medium";
   signal?: AbortSignal;
+  maxAttempts?: 1 | 2;
 }

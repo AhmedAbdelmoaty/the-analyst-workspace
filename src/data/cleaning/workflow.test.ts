@@ -1,0 +1,96 @@
+import { expect, it } from "vitest";
+import type { DataWorkbook } from "../parse-file";
+import { cleanTable, issueCounts, parseSafeDate } from "./engine";
+import { findTables } from "./ingest";
+import { runCleaningAgent } from "./workflow";
+import { verifyCleaning } from "./tools";
+import { applyCleaningPlan, type CleaningPlan } from "./plan";
+
+const workbook: DataWorkbook = { sheets: [{ name: "Shipments", rows: [
+  ["Record ID", "Carrier", "Status", "Delivery Date", "Notes"],
+  ["001", "Fast Ship", "Delivered", "06-Sep-2025", null],
+  ["002", "Fast Ship", "Delivered", "07-Sep-2025", null],
+  ["003", "Fast Ship", "Delivered", "08-Sep-2025", null],
+  ["004", "Fats Ship", "Pending", null, null],
+  ["005", "Fast Shipping", "Pending", null, null],
+] }] };
+const candidates = findTables(workbook);
+const session = { workbook, candidates };
+const plan: CleaningPlan = {
+  domain: "logistics", recordGrain: "one row per shipment", selectedTableId: candidates[0]!.id,
+  headerRow: candidates[0]!.headerRow, tableReason: "shipment records",
+  columnMeanings: [{ column: "Carrier", meaning: "service category" }, { column: "Status", meaning: "shipment status" }],
+  categoryMappings: [], missingTreatments: [],
+  missingRules: [{ column: "Delivery Date", kind: "expected_when", conditionColumn: "Status", conditionValue: "Pending" }],
+  investigations: [], uniqueness: { column: "Record ID", verified: false, reason: "not established" },
+  validationRules: [], clarifications: [],
+};
+
+it("preserves expected and optional blanks while converting named dates", async () => {
+  const baseline = cleanTable(workbook, candidates[0]!);
+  expect(issueCounts(baseline).review).toBe(2);
+  const result = await runCleaningAgent(session, "", async () => ({ ok: true, plan: { ...plan, investigations: [{ tool: "column_profile", column: "Carrier", conditionColumn: "" }] } }));
+  expect(result.planningCalls).toBe(1);
+  expect(result.result.aiStatus).toBe("applied");
+  expect(result.result.rows[0]?.values[0]).toBe("001");
+  expect(result.result.rows[0]?.values[3]).toBeInstanceOf(Date);
+  expect(parseSafeDate("06-Sep-2025").value?.toISOString().slice(0, 10)).toBe("2025-09-06");
+  expect(issueCounts(result.result)).toEqual({ found: 0, fixed: 0, review: 0 });
+  expect(verifyCleaning(session, result.result).ok).toBe(true);
+  expect(workbook.sheets[0]?.rows[1]?.[3]).toBe("06-Sep-2025");
+});
+
+it("uses a selected investigation to improve a general category without merging distinct values", async () => {
+  const initial = cleanTable(workbook, candidates[0]!);
+  expect(initial.rows[3]?.values[1]).toBe("Fats Ship");
+  let calls = 0;
+  const result = await runCleaningAgent(session, "", async evidence => {
+    calls++;
+    if (calls === 1) return { ok: true, plan: { ...plan, investigations: [{ tool: "category_similarity", column: "Carrier", conditionColumn: "" }] } };
+    expect(evidence["toolResults"]).toBeDefined();
+    return { ok: true, plan: { ...plan, categoryMappings: [{ column: "Carrier", from: "Fats Ship", to: "Fast Ship", risk: "low", reason: "strong variant" }] } };
+  });
+  expect(calls).toBe(2);
+  expect(result.result.rows[3]?.values[1]).toBe("Fast Ship");
+  expect(result.result.rows[4]?.values[1]).toBe("Fast Shipping");
+  expect(issueCounts(result.result)).toEqual({ found: 1, fixed: 1, review: 0 });
+  expect(verifyCleaning(session, result.result).ok).toBe(true);
+});
+
+it("keeps a partial result when the follow-up request fails", async () => {
+  let calls = 0;
+  const result = await runCleaningAgent(session, "", async () => ++calls === 1
+    ? { ok: true, plan: { ...plan, investigations: [{ tool: "category_similarity", column: "Carrier", conditionColumn: "" }] } }
+    : { ok: false, code: "rate_limited" });
+  expect(calls).toBe(2);
+  expect(result.result.aiStatus).toBe("unavailable");
+  expect(result.result.rows[3]?.values[1]).toBe("Fats Ship");
+  expect(verifyCleaning(session, result.result).ok).toBe(true);
+});
+
+it("replans once after an invalid structured response", async () => {
+  let calls = 0;
+  const result = await runCleaningAgent(session, "", async evidence => {
+    calls++;
+    if (calls === 1) return { ok: false, code: "invalid_response" };
+    expect(evidence["priorFailure"]).toBe("invalid_plan_or_response");
+    return { ok: true, plan };
+  });
+  expect(calls).toBe(2);
+  expect(result.result.aiStatus).toBe("applied");
+});
+
+it("flags a strongly supported date-order exception without changing it", () => {
+  const rows = [["Record ID", "Ordered Date", "Delivered Date"], ...Array.from({ length: 10 }, (_, i) => [
+    String(i + 1).padStart(3, "0"), "2025-09-01", i === 9 ? "2025-08-31" : "2025-09-02",
+  ])];
+  const input: DataWorkbook = { sheets: [{ name: "Records", rows }] };
+  const options = findTables(input), base = cleanTable(input, options[0]!);
+  const result = applyCleaningPlan(base, {
+    ...plan, selectedTableId: options[0]!.id, headerRow: options[0]!.headerRow,
+    columnMeanings: [], missingRules: [], consistencyChecks: [{ leftColumn: "Delivered Date", rightColumn: "Ordered Date", relation: "on_or_after" }],
+  }, { workbook: input, candidates: options }).result;
+  expect(result.issues.filter(issue => issue.message === "cleaner.issueConsistency")).toHaveLength(1);
+  expect(result.rows[9]?.values[2]).toBeInstanceOf(Date);
+  expect((result.rows[9]?.values[2] as Date).toISOString().slice(0, 10)).toBe("2025-08-31");
+});

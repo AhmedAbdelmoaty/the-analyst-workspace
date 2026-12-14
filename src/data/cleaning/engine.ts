@@ -61,6 +61,15 @@ export function parseSafeDate(value: Cell | undefined): { value: Date | null; am
   const iso = s.match(/^(\d{4})[-/]([0-1]?\d)[-/]([0-3]?\d)$/);
   if (iso) { year = +iso[1]!; month = +iso[2]!; day = +iso[3]!; }
   else {
+    const named = s.match(/^([0-3]?\d)[\s/-]([A-Za-z]{3,9})[\s/-](\d{4})$/);
+    if (named) {
+      const names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      month = names.findIndex(name => named[2]!.toLowerCase().startsWith(name)) + 1;
+      day = +named[1]!; year = +named[3]!;
+      if (month < 1) return { value: null, ambiguous: false };
+      const date = new Date(Date.UTC(year, month - 1, day));
+      return { value: date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null, ambiguous: false };
+    }
     const local = s.match(/^([0-3]?\d)[-/]([0-3]?\d)[-/](\d{4})$/);
     if (!local) return { value: null, ambiguous: false };
     const a = +local[1]!, b = +local[2]!; year = +local[3]!;
@@ -75,7 +84,7 @@ function typeOfColumn(name: string, values: Cell[]): { type: ColumnType; ambiguo
   const observed = values.filter(v => !blank(v));
   const leadingZero = observed.some(v => typeof v === "string" && /^0[0-9٠-٩۰-۹]{2,}$/.test(v.trim()));
   if (ID.test(name) || leadingZero || observed.some(v => typeof v === "string" && /^\+?\d{10,15}$/.test(digits(v.trim())))) return { type: "identifier", ambiguous: 0, semantic: "identifier", leadingZero };
-  if (DATE.test(name) || observed.filter(v => v instanceof Date).length > observed.length / 2) {
+  if (DATE.test(name) || observed.filter(v => parseSafeDate(v).value !== null).length >= Math.max(2, observed.length * 0.8)) {
     const parsed = observed.map(parseSafeDate);
     return { type: "date", ambiguous: parsed.filter(x => x.ambiguous).length, semantic: "date", leadingZero };
   }
@@ -159,7 +168,10 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
   }
   for (const row of rows) for (let i = 0; i < columns.length; i++) {
     const col = columns[i]!, before = row.values[i] ?? null, source = reference(sheet.name, row.sourceRow, col.sourceColumn);
-    if (blank(before)) { issues.push(issue(`missing:${row.sourceRow}:${i}`, "missing", "unresolved", "cleaner.issueMissing", source, { column: i, value: before, group: `missing:${i}` })); continue; }
+    if (blank(before)) {
+      if (!/note|comment|remark|optional|ملاحظ|تعليق|اختياري/i.test(col.name)) issues.push(issue(`missing:${row.sourceRow}:${i}`, "missing", "unresolved", "cleaner.issueMissing", source, { column: i, value: before, group: `missing:${i}` }));
+      continue;
+    }
     let after: CleaningValue = before;
     if (typeof before === "string") {
       after = before.trim();
@@ -239,6 +251,10 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
     if (iqr <= 0) continue;
     for (const x of observed) if (x.value < q1-1.5*iqr || x.value > q3+1.5*iqr)
       issues.push(issue(`outlier:${x.row}:${i}`, "invalid", "unresolved", "cleaner.issueOutlier", reference(sheet.name, x.row, col.sourceColumn), { column: i, value: x.value }));
+  }
+  for (const row of rows) {
+    const missing = issues.filter(item => item.kind === "missing" && item.source.row === row.sourceRow);
+    if (missing.length >= Math.max(2, Math.ceil(columns.length / 2))) missing.forEach(item => { item.group = "incomplete_records"; });
   }
   return { candidate, headers, columns, rows, issues, changes, exclusions, aiStatus: "not_requested" };
 }

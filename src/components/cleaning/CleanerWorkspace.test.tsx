@@ -3,10 +3,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { LanguageProvider } from "@/i18n/LanguageProvider";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { CleanerWorkspace } from "./CleanerWorkspace";
+import { planCleaning } from "@/services/ai/cleaning.functions";
 
 vi.mock("@/services/ai/cleaning.functions", () => ({ planCleaning: vi.fn(async () => ({ ok: false, code: "rate_limited" })) }));
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); localStorage.setItem("the-analyst.cleaning-privacy-v1", "accepted"); });
 
 it("opens in Arabic with only the cleaning workflow and switches cleanly to English", () => {
   render(<LanguageProvider><AppHeader /><CleanerWorkspace /></LanguageProvider>);
@@ -22,13 +23,12 @@ it("opens in Arabic with only the cleaning workflow and switches cleanly to Engl
 });
 
 it("asks for first-use authorization before external processing", () => {
+  localStorage.clear();
   const { container } = render(<LanguageProvider><CleanerWorkspace /></LanguageProvider>);
-  const input = container.querySelector('input[type="file"]')!;
-  fireEvent.change(input, { target: { files: [new File(["A,B\n1,2"], "sample.csv", { type: "text/csv" })] } });
-  fireEvent.click(screen.getByRole("button", { name: "تنظيف البيانات" }));
-  expect(screen.getByRole("dialog", { name: "قبل تنظيف بياناتك" })).toBeInTheDocument();
-  expect(screen.queryByText("فحص البيانات")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "إلغاء" }));
+  expect(screen.getByRole("heading", { name: "قبل تنظيف بياناتك" })).toBeInTheDocument();
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "متابعة" }));
+  expect(container.querySelector('input[type="file"]')).not.toBeNull();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
@@ -45,6 +45,18 @@ it("marks the result partial and keeps download available when planning fails", 
   expect(screen.queryByRole("heading", { name: "اكتمل تنظيف البيانات!" })).not.toBeInTheDocument();
 });
 
+it("prevents duplicate planning from repeated clicks", async () => {
+  const { container } = render(<LanguageProvider><CleanerWorkspace /></LanguageProvider>);
+  const csv = "City,Amount\nCairo,10\nGiza,20\nAlex,30";
+  const file = new File([csv], "one.csv", { type: "text/csv" });
+  Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode(csv).buffer });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  const button = screen.getByRole("button", { name: "تنظيف البيانات" });
+  fireEvent.click(button); fireEvent.click(button);
+  await waitFor(() => expect(screen.getByRole("heading", { name: "اكتمل التنظيف جزئيًا." })).toBeInTheDocument(), { timeout: 5000 });
+  expect(planCleaning).toHaveBeenCalledTimes(1);
+});
+
 it("makes every remaining issue reachable from review", async () => {
   localStorage.setItem("the-analyst.cleaning-privacy-v1", "accepted");
   const { container } = render(<LanguageProvider><CleanerWorkspace /></LanguageProvider>);
@@ -55,7 +67,13 @@ it("makes every remaining issue reachable from review", async () => {
   fireEvent.click(screen.getByRole("button", { name: "تنظيف البيانات" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "اكتمل التنظيف جزئيًا." })).toBeInTheDocument(), { timeout: 5000 });
   fireEvent.click(screen.getByText(/مراجعة المشكلات المتبقية/));
-  expect(screen.getAllByText(/القيمة مفقودة/)).toHaveLength(30);
+  fireEvent.click(screen.getByText(/القيمة مفقودة/, { selector: "summary" }));
+  expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(12);
   fireEvent.click(screen.getByRole("button", { name: "عرض مزيد من المشكلات" }));
-  expect(screen.getAllByText(/القيمة مفقودة/)).toHaveLength(35);
+  expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(32);
+  fireEvent.click(screen.getByRole("button", { name: "عرض مزيد من المشكلات" }));
+  expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(35);
+  fireEvent.click(screen.getByRole("button", { name: "الإبقاء على القيم الأصلية للمجموعة" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "التراجع عن آخر قرار" })).toBeInTheDocument());
+  expect(screen.getAllByText("35", { selector: "div" })).toHaveLength(2);
 });
