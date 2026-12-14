@@ -24,4 +24,6 @@ export interface StructuredInsightRequest<TResults, TInsights> extends InsightRe
   reasoningEffort?: "low" | "medium";
   signal?: AbortSignal;
   maxAttempts?: 1 | 2;
+  diagnosticId?: string;
+  requestIndex?: number;
 }

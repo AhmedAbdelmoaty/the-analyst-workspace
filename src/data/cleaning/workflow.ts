@@ -1,5 +1,5 @@
 import { cleanTable, hasVerifiedTotalRule, hasVerifiedUniqueRule } from "./engine";
-import { applyCleaningPlan, buildCleaningEvidence, distance, resolvePlannedCandidate, type CleaningPlan } from "./plan";
+import { applyCleaningPlan, buildCleaningEvidence, resolvePlannedCandidate, type CleaningPlan } from "./plan";
 import { inspectCleaningTools, verifyCleaning } from "./tools";
 import type { CleaningResult, CleaningSession, TableCandidate } from "./types";
 
@@ -19,25 +19,15 @@ function mergePlans(first: CleaningPlan, next: CleaningPlan): CleaningPlan {
   };
 }
 
-function hasUsefulInvestigation(result: CleaningResult, plan: CleaningPlan, tools: NonNullable<CleaningPlan["investigations"]>): boolean {
+function hasUsefulInvestigation(result: CleaningResult, plan: CleaningPlan, tools: NonNullable<CleaningPlan["investigations"]>, initialEvidence: Record<string, unknown>): boolean {
   const unresolved = result.issues.filter(issue => issue.policy !== "automatic");
+  const suppliedConditions = new Set(((initialEvidence["conditionalMissingness"] ?? []) as { column: string; conditionColumn: string }[]).map(item => `${item.column}:${item.conditionColumn}`));
   return tools.some(tool => {
     const column = result.columns.find(item => item.name === tool.column);
     if (!column) return false;
-    if (tool.tool === "category_similarity") {
-      const variants = column.frequencies;
-      return variants.some((a, i) => variants.slice(i + 1).some(b => {
-        const [rare, common] = a.count <= b.count ? [a, b] : [b, a];
-        return rare.value !== common.value && common.count >= 2 && distance(rare.value, common.value) <= 2
-          && !rare.value.toLocaleLowerCase().includes(common.value.toLocaleLowerCase())
-          && !common.value.toLocaleLowerCase().includes(rare.value.toLocaleLowerCase())
-          && !plan.categoryMappings.some(mapping => mapping.column === tool.column && mapping.from === rare.value);
-      }));
-    }
-    if (tool.tool === "conditional_missingness") return unresolved.some(issue => issue.kind === "missing" && issue.column !== undefined && result.headers[issue.column] === tool.column);
-    if (tool.tool === "date_number_patterns") return unresolved.some(issue => issue.kind === "ambiguous" && issue.column !== undefined && result.headers[issue.column] === tool.column);
-    if (tool.tool === "duplicate_keys") return unresolved.some(issue => issue.kind === "duplicate");
-    if (tool.tool === "cross_column_relationship") return unresolved.some(issue => issue.kind === "invalid");
+    if (tool.tool === "conditional_missingness") return !suppliedConditions.has(`${tool.column}:${tool.conditionColumn}`) && unresolved.some(issue => issue.kind === "missing" && issue.column !== undefined && result.headers[issue.column] === tool.column);
+    if (tool.tool === "duplicate_keys") return plan.uniqueness.verified && unresolved.some(issue => issue.kind === "duplicate");
+    if (tool.tool === "cross_column_relationship") return (plan.consistencyChecks ?? []).length > 0 && unresolved.some(issue => issue.kind === "invalid");
     return false;
   });
 }
@@ -90,13 +80,14 @@ export async function runCleaningAgent(
         return true;
       });
       const toolResults = inspectCleaningTools(applied, pending);
-      const useful = toolResults.some(item => item.status === "ok") && hasUsefulInvestigation(applied, plan, pending);
+      const selectionChanged = candidate.id !== initial.id || candidate.headerRow !== initial.headerRow;
+      const useful = selectionChanged || toolResults.some(item => item.status === "ok") && hasUsefulInvestigation(applied, plan, pending, initialEvidence);
       if (!useful || round === 2) break;
       // A third call is useful only when a second, distinct investigation
       // can affect unresolved issues or rejected operations.
       if (round === 1 && verification.unresolved === 0) break;
       evidence = {
-        ...initialEvidence,
+        ...(selectionChanged ? buildCleaningEvidence(session, applied, context) : initialEvidence),
         previousPlan: { selectedTableId: plan.selectedTableId, headerRow: plan.headerRow, columnMeanings: plan.columnMeanings, categoryMappings: plan.categoryMappings, missingRules: plan.missingRules, missingTreatments: plan.missingTreatments, consistencyChecks: plan.consistencyChecks },
         toolResults,
         verification,

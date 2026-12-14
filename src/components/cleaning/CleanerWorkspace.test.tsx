@@ -75,5 +75,7 @@ it("makes every remaining issue reachable from review", async () => {
   expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(35);
   fireEvent.click(screen.getByRole("button", { name: "الإبقاء على القيم الأصلية للمجموعة" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "التراجع عن آخر قرار" })).toBeInTheDocument());
-  expect(screen.getAllByText("35", { selector: "div" })).toHaveLength(2);
+  expect(screen.getByText("35 تحتاج مراجعة")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "العودة إلى الملف النظيف" }));
+  expect(screen.getByRole("button", { name: "تحميل ملف Excel بعد التنظيف" })).toBeEnabled();
 });

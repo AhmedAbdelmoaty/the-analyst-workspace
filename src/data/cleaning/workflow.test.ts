@@ -13,6 +13,8 @@ const workbook: DataWorkbook = { sheets: [{ name: "Shipments", rows: [
   ["003", "Fast Ship", "Delivered", "08-Sep-2025", null],
   ["004", "Fats Ship", "Pending", null, null],
   ["005", "Fast Shipping", "Pending", null, null],
+  ["006", "Fast Ship", "Delivered", "09-Sep-2025", null],
+  ["007", "Fast Ship", "Delivered", "10-Sep-2025", null],
 ] }] };
 const candidates = findTables(workbook);
 const session = { workbook, candidates };
@@ -40,14 +42,14 @@ it("preserves expected and optional blanks while converting named dates", async 
   expect(workbook.sheets[0]?.rows[1]?.[3]).toBe("06-Sep-2025");
 });
 
-it("uses a selected investigation to improve a general category without merging distinct values", async () => {
+it("replans after rejecting an invalid operation, then corrects a supported category", async () => {
   const initial = cleanTable(workbook, candidates[0]!);
   expect(initial.rows[3]?.values[1]).toBe("Fats Ship");
   let calls = 0;
   const result = await runCleaningAgent(session, "", async evidence => {
     calls++;
-    if (calls === 1) return { ok: true, plan: { ...plan, investigations: [{ tool: "category_similarity", column: "Carrier", conditionColumn: "" }] } };
-    expect(evidence["toolResults"]).toBeDefined();
+    if (calls === 1) return { ok: true, plan: { ...plan, categoryMappings: [{ column: "Invented", from: "x", to: "y", risk: "low", reason: "invalid reference" }] } };
+    expect(evidence["priorFailure"]).toBe("rejected_operation");
     return { ok: true, plan: { ...plan, categoryMappings: [{ column: "Carrier", from: "Fats Ship", to: "Fast Ship", risk: "low", reason: "strong variant" }] } };
   });
   expect(calls).toBe(2);
@@ -57,10 +59,10 @@ it("uses a selected investigation to improve a general category without merging 
   expect(verifyCleaning(session, result.result).ok).toBe(true);
 });
 
-it("keeps a partial result when the follow-up request fails", async () => {
+it("keeps a partial result when a necessary replan fails", async () => {
   let calls = 0;
   const result = await runCleaningAgent(session, "", async () => ++calls === 1
-    ? { ok: true, plan: { ...plan, investigations: [{ tool: "category_similarity", column: "Carrier", conditionColumn: "" }] } }
+    ? { ok: true, plan: { ...plan, categoryMappings: [{ column: "Invented", from: "x", to: "y", risk: "low", reason: "invalid reference" }] } }
     : { ok: false, code: "rate_limited" });
   expect(calls).toBe(2);
   expect(result.result.aiStatus).toBe("unavailable");

@@ -59,3 +59,13 @@ it("uses validated AI table, header, and semantic choices for supported correcti
   const changedHeader = resolvePlannedCandidate({ workbook, candidates: [alternate] }, { ...plan, headerRow: 2 } as Parameters<typeof resolvePlannedCandidate>[1]);
   expect(changedHeader.firstDataRow).toBe(3);
 });
+
+it("recognizes multiple expected-blank statuses without hiding a missing delivered value", () => {
+  const rows = [["Shipment ID", "Status", "Delivery Date"], ...Array.from({ length: 10 }, (_, i) => [`D${i}`, "Delivered", i === 9 ? null : "2025-09-10"]), ...Array.from({ length: 20 }, (_, i) => [`T${i}`, "In Transit", i === 19 ? "2025-09-11" : null]), ...Array.from({ length: 5 }, (_, i) => [`R${i}`, "Returned", null]), ...Array.from({ length: 5 }, (_, i) => [`C${i}`, "Cancelled", null])];
+  const workbook: DataWorkbook = { sheets: [{ name: "Dispatch", rows }] };
+  const candidates = findTables(workbook), base = cleanTable(workbook, candidates[0]!);
+  const plan = { domain: "logistics", recordGrain: "shipment", selectedTableId: candidates[0]!.id, headerRow: candidates[0]!.headerRow, tableReason: "records", columnMeanings: [], categoryMappings: [], missingTreatments: [], uniqueness: { column: "Shipment ID", verified: false, reason: "unknown" }, missingRules: ["In Transit", "Returned", "Cancelled"].map(conditionValue => ({ column: "Delivery Date", kind: "expected_when" as const, conditionColumn: "Status", conditionValue })) };
+  const result = applyCleaningPlan(base, plan, { workbook, candidates }).result;
+  expect(result.issues.filter(item => item.kind === "missing")).toHaveLength(1);
+  expect(result.issues.find(item => item.kind === "missing")?.source.row).toBe(11);
+});

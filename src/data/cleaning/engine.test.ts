@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import readExcelFile from "read-excel-file/browser";
 import type { DataWorkbook } from "../parse-file";
-import { applyManualDecision, cleanTable, hasVerifiedTotalRule, issueCounts } from "./engine";
+import { applyManualDecision, cleanTable, hasVerifiedTotalRule, issueCounts, parseSafeDate } from "./engine";
 import { cleanedFilename, exportCleanedXlsx } from "./export";
 import { findTables } from "./ingest";
 
@@ -132,5 +132,24 @@ describe("cleaning known-result fixtures", () => {
     expect(cleanTable(workbook, candidate).rows[5]?.values[3]).toBeNull();
     expect(hasVerifiedTotalRule("Total = Quantity * Unit Price")).toBe(true);
     expect(cleanTable(workbook, candidate, { verifiedTotalRule: true }).rows[5]?.values[3]).toBe(60);
+  });
+
+  it("parses equal day and month and uses only consistent column evidence for other dates", () => {
+    expect(parseSafeDate("11/11/2025").value?.toISOString().slice(0, 10)).toBe("2025-11-11");
+    const workbook: DataWorkbook = { sheets: [{ name: "Dates", rows: [["Record ID", "Event Date"], ["001", "13/01/2025"], ["002", "14/01/2025"], ["003", "02/03/2025"], ["004", "11/11/2025"]] }] };
+    const result = cleanTable(workbook, findTables(workbook)[0]!);
+    expect((result.rows[2]?.values[1] as Date).toISOString().slice(0, 10)).toBe("2025-03-02");
+    expect(workbook.sheets[0]?.rows[3]?.[1]).toBe("02/03/2025");
+  });
+
+  it("removes only exact rows under an established unique key and preserves conflicting records", () => {
+    const workbook: DataWorkbook = { sheets: [{ name: "Records", rows: [["Record ID", "Amount"], ["001", 10], ["001", 10], ["002", 20], ["002", 25], ["003", 30], ["004", 40], ["005", 50], ["006", 60]] }] };
+    const candidate = findTables(workbook)[0]!;
+    const result = cleanTable(workbook, candidate, { verifiedUniqueColumn: "Record ID" });
+    expect(result.rows).toHaveLength(7);
+    expect(result.exclusions.filter(item => item.reason === "verified_duplicate_key_and_record")).toHaveLength(1);
+    expect(result.rows.filter(row => row.values[0] === "002")).toHaveLength(2);
+    expect(result.issues.find(item => item.id === "duplicate:3")?.policy).toBe("automatic");
+    expect(result.issues.find(item => item.id === "duplicate:5")?.policy).toBe("review");
   });
 });

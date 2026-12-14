@@ -53,7 +53,7 @@ export function parseSafeNumber(value: Cell | undefined): { value: number | null
   return { value: Number.isFinite(number) ? number : null, ambiguous: false, unit, percentage };
 }
 
-export function parseSafeDate(value: Cell | undefined): { value: Date | null; ambiguous: boolean } {
+export function parseSafeDate(value: Cell | undefined, preferredOrder?: "dmy" | "mdy"): { value: Date | null; ambiguous: boolean } {
   if (value instanceof Date) return { value: Number.isFinite(value.getTime()) ? value : null, ambiguous: false };
   if (typeof value !== "string") return { value: null, ambiguous: false };
   const s = digits(value.trim());
@@ -73,8 +73,9 @@ export function parseSafeDate(value: Cell | undefined): { value: Date | null; am
     const local = s.match(/^([0-3]?\d)[-/]([0-3]?\d)[-/](\d{4})$/);
     if (!local) return { value: null, ambiguous: false };
     const a = +local[1]!, b = +local[2]!; year = +local[3]!;
-    if (a <= 12 && b <= 12) return { value: null, ambiguous: true };
-    day = a > 12 ? a : b; month = a > 12 ? b : a;
+    if (a <= 12 && b <= 12 && a !== b && !preferredOrder) return { value: null, ambiguous: true };
+    day = a > 12 || a === b || preferredOrder === "dmy" ? a : b;
+    month = a > 12 || a === b || preferredOrder === "dmy" ? b : a;
   }
   const date = new Date(Date.UTC(year, month - 1, day));
   return { value: date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null, ambiguous: false };
@@ -85,7 +86,7 @@ function typeOfColumn(name: string, values: Cell[]): { type: ColumnType; ambiguo
   const leadingZero = observed.some(v => typeof v === "string" && /^0[0-9٠-٩۰-۹]{2,}$/.test(v.trim()));
   if (ID.test(name) || leadingZero || observed.some(v => typeof v === "string" && /^\+?\d{10,15}$/.test(digits(v.trim())))) return { type: "identifier", ambiguous: 0, semantic: "identifier", leadingZero };
   if (DATE.test(name) || observed.filter(v => parseSafeDate(v).value !== null).length >= Math.max(2, observed.length * 0.8)) {
-    const parsed = observed.map(parseSafeDate);
+    const parsed = observed.map(value => parseSafeDate(value));
     return { type: "date", ambiguous: parsed.filter(x => x.ambiguous).length, semantic: "date", leadingZero };
   }
   const numeric = observed.map(parseSafeNumber);
@@ -166,6 +167,19 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
     const values = sheet.rows[rowNo - 1] ?? [];
     if (values.some(v => !blank(v))) exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "outside_selected_table", values });
   }
+  const dateOrders = columns.map((col, i) => {
+    if (col.type !== "date") return undefined;
+    let dmy = 0, mdy = 0;
+    sourceRows.forEach(row => {
+      const value = row.values[i];
+      if (typeof value !== "string") return;
+      const match = digits(value.trim()).match(/^([0-3]?\d)[-/]([0-3]?\d)[-/]\d{4}$/);
+      if (!match) return;
+      if (+match[1]! > 12 && +match[2]! <= 12) dmy++;
+      if (+match[2]! > 12 && +match[1]! <= 12) mdy++;
+    });
+    return dmy >= 2 && !mdy ? "dmy" : mdy >= 2 && !dmy ? "mdy" : undefined;
+  });
   for (const row of rows) for (let i = 0; i < columns.length; i++) {
     const col = columns[i]!, before = row.values[i] ?? null, source = reference(sheet.name, row.sourceRow, col.sourceColumn);
     if (blank(before)) {
@@ -183,7 +197,7 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
           else after = col.type === "percentage" && parsed.percentage ? parsed.value / 100 : parsed.value;
         }
       } else if (col.type === "date") {
-        const parsed = parseSafeDate(after);
+        const parsed = parseSafeDate(after, dateOrders[i]);
         if (parsed.ambiguous) issues.push(issue(`date:${row.sourceRow}:${i}`, "ambiguous", "review", "cleaner.issueDate", source, { column: i, value: before, group: `date:${i}` }));
         else if (parsed.value) after = parsed.value;
         else issues.push(issue(`invalid-date:${row.sourceRow}:${i}`, "invalid", "unresolved", "cleaner.issueInvalidDate", source, { column: i, value: before }));
@@ -211,10 +225,13 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
     const byKey = new Map<string, typeof rows>();
     rows.forEach(r => { const key = plain(r.values[idIndex]); byKey.set(key, [...(byKey.get(key) ?? []), r]); });
     const repeated = [...byKey.values()].filter(group => group.length > 1);
-    const conflict = repeated.some(group => group.some(r => JSON.stringify(r.values) !== JSON.stringify(group[0]!.values)));
-    if (!conflict && repeated.length && byKey.size / rows.length >= 0.7 && options.verifiedUniqueColumn === columns[idIndex]!.name) {
+    if (repeated.length && byKey.size / rows.length >= 0.7 && options.verifiedUniqueColumn === columns[idIndex]!.name) {
       const drop = new Set<number>();
-      repeated.forEach(group => group.slice(1).forEach(r => { drop.add(r.sourceRow); exclusions.push({ source: reference(sheet.name, r.sourceRow, 0), reason: "verified_duplicate_key_and_record", values: r.values }); issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "automatic", "cleaner.issueDuplicateRemoved", reference(sheet.name, r.sourceRow, 0))); }));
+      repeated.forEach(group => group.slice(1).forEach(r => {
+        const exact = JSON.stringify(r.values) === JSON.stringify(group[0]!.values);
+        if (exact) { drop.add(r.sourceRow); exclusions.push({ source: reference(sheet.name, r.sourceRow, 0), reason: "verified_duplicate_key_and_record", values: r.values }); }
+        issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", exact ? "automatic" : "review", exact ? "cleaner.issueDuplicateRemoved" : "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, 0), exact ? {} : { column: idIndex, value: r.values[idIndex] ?? null }));
+      }));
       rows.splice(0, rows.length, ...rows.filter(r => !drop.has(r.sourceRow)));
     } else if (repeated.length) repeated.forEach(group => group.slice(1).forEach(r => issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, columns[idIndex]!.sourceColumn), { column: idIndex, value: r.values[idIndex] ?? null }))));
   }
@@ -250,7 +267,7 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
     const q1 = at(0.25), q3 = at(0.75), iqr = q3-q1;
     if (iqr <= 0) continue;
     for (const x of observed) if (x.value < q1-1.5*iqr || x.value > q3+1.5*iqr)
-      issues.push(issue(`outlier:${x.row}:${i}`, "invalid", "unresolved", "cleaner.issueOutlier", reference(sheet.name, x.row, col.sourceColumn), { column: i, value: x.value }));
+      issues.push(issue(`outlier:${x.row}:${i}`, "anomaly", "review", "cleaner.issueOutlier", reference(sheet.name, x.row, col.sourceColumn), { column: i, value: x.value }));
   }
   for (const row of rows) {
     const missing = issues.filter(item => item.kind === "missing" && item.source.row === row.sourceRow);
@@ -284,7 +301,7 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
       after = parsed.value;
     } else after = typedValue.trim();
   }
-  const targets = target.kind === "category" ? result.rows.filter(r => r.values[column] === target.value) : result.rows.filter(r => r.sourceRow === target.source.row);
+  const targets = result.rows.filter(r => r.sourceRow === target.source.row);
   let changed = false;
   for (const row of targets) {
     const before = row.values[column];
@@ -299,7 +316,7 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
 }
 
 export function issueCounts(result: CleaningResult): { found: number; fixed: number; review: number } {
-  const ids = new Map(result.issues.map(item => [item.id, item.policy]));
+  const ids = new Map(result.issues.filter(item => item.kind !== "anomaly").map(item => [item.id, item.policy]));
   const fixed = [...ids.values()].filter(policy => policy === "automatic").length;
   return { found: ids.size, fixed, review: ids.size - fixed };
 }

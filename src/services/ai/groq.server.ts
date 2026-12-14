@@ -111,7 +111,9 @@ export class GroqInsightProvider<
         json_schema: { name: request.schemaName, strict: true, schema: request.jsonSchema },
       },
     });
-    if (new TextEncoder().encode(body).byteLength > MAX_REQUEST_BYTES) {
+    const requestBytes = new TextEncoder().encode(body).byteLength;
+    if (requestBytes > MAX_REQUEST_BYTES) {
+      if (request.schemaName === "cleaning_plan") console.warn("cleaner_groq_preflight", request.diagnosticId ?? "standalone", "request_too_large", requestBytes);
       throw new AiServiceError("invalid_request");
     }
 
@@ -126,7 +128,7 @@ export class GroqInsightProvider<
         let response: Response;
         const started = Date.now();
         try {
-          if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_request");
+          if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_request", request.diagnosticId ?? "standalone", request.requestIndex ?? 1, attempt + 1);
           response = await fetch(URL, {
             method: "POST",
             headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -134,7 +136,7 @@ export class GroqInsightProvider<
             signal: controller.signal,
           });
         } catch {
-          if (request.schemaName === "cleaning_plan") console.warn("cleaner_groq_transport_failure", Date.now() - started);
+          if (request.schemaName === "cleaning_plan") console.warn("cleaner_groq_transport_failure", request.diagnosticId ?? "standalone", Date.now() - started);
           if (controller.signal.aborted) throw new AiServiceError("timeout");
           if (attempt === 0 && (request.maxAttempts ?? 2) > 1 && Date.now() + 250 < deadline) {
             await pause(250, controller.signal);
@@ -142,8 +144,17 @@ export class GroqInsightProvider<
           }
           throw new AiServiceError("network_error");
         }
-        if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_http", response.status, Date.now() - started);
+        if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_http", request.diagnosticId ?? "standalone", request.requestIndex ?? 1, response.status, Date.now() - started);
         if (!response.ok) {
+          if (request.schemaName === "cleaning_plan" && response.status >= 400 && response.status < 500) {
+            const message = (await response.clone().text().catch(() => "")).slice(0, 4096).toLowerCase();
+            const reason = response.status === 429 ? "rate_or_quota" :
+              /json.schema|structured.output|schema.validation|schema/.test(message) ? "schema" :
+              /token|context.length|too.long/.test(message) ? "token_limit" :
+              /model/.test(message) ? "model" :
+              /rate.limit|quota/.test(message) ? "rate_or_quota" : "other_client_error";
+            console.warn("cleaner_groq_rejection", request.diagnosticId ?? "standalone", response.status, reason);
+          }
           const error = classify(response);
           const retryMs =
             error.code === "rate_limited"
@@ -164,6 +175,7 @@ export class GroqInsightProvider<
         try {
           const payload = JSON.parse(await readBounded(response));
           finishReason = String(payload?.choices?.[0]?.finish_reason ?? "unknown").slice(0, 24);
+          if (request.schemaName === "cleaning_plan") console.info("cleaner_groq_completion", request.diagnosticId ?? "standalone", request.requestIndex ?? 1, finishReason, Number(payload?.usage?.prompt_tokens ?? 0), Number(payload?.usage?.completion_tokens ?? 0));
           phase = "response_content";
           content = payload?.choices?.[0]?.message?.content;
           if (typeof content !== "string") throw new Error();
@@ -172,7 +184,7 @@ export class GroqInsightProvider<
           phase = "schema_validation";
           return request.validate(parsed);
         } catch {
-          if (request.schemaName === "cleaning_plan") console.warn("cleaner_invalid_response", phase, finishReason);
+          if (request.schemaName === "cleaning_plan") console.warn("cleaner_invalid_response", request.diagnosticId ?? "standalone", request.requestIndex ?? 1, phase, finishReason);
           if (controller.signal.aborted) throw new AiServiceError("timeout");
           throw new AiServiceError("invalid_response");
         }

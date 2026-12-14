@@ -31,7 +31,7 @@ export interface ColumnProfile {
 }
 export interface QualityIssue {
   id: string;
-  kind: "missing" | "ambiguous" | "duplicate" | "category" | "subtotal" | "invalid" | "structure";
+  kind: "missing" | "ambiguous" | "duplicate" | "category" | "subtotal" | "invalid" | "structure" | "anomaly";
   policy: "automatic" | "review" | "unresolved";
   message: string;
   source: SourceRef;

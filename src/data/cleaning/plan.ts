@@ -93,7 +93,7 @@ export function buildCleaningEvidence(session: CleaningSession, result: Cleaning
   const evidence = { context: safeContext, candidates, activeTableId: result.candidate.id,
     rowCount: result.rows.length, columns, similarityCandidates,
     missingPatterns: result.columns.filter(c => c.missing).map(c => ({ column: c.name, count: c.missing })),
-    duplicateRowsOrKeys: duplicate, excludedRows: result.exclusions.length, conditionalMissingness,
+    duplicateRowsOrKeys: duplicate, excludedRows: result.exclusions.length, unusualValues: result.issues.filter(item => item.kind === "anomaly").length, conditionalMissingness,
     verifiedRelationships: result.changes.filter(x => x.method === "verified_quantity_times_unit_price").length ? ["quantity × unit price = total, checked on at least five complete rows"] : [],
     ambiguousDatesOrNumbers: result.issues.filter(x => x.kind === "ambiguous").length,
   };
@@ -141,9 +141,14 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       const condition = result.headers.indexOf(rule.conditionColumn);
       if (condition >= 0 && ["category", "boolean"].includes(result.columns[condition]!.type)) {
         const group = result.rows.filter(row => String(row.values[condition] ?? "") === rule.conditionValue);
-        const other = result.rows.filter(row => String(row.values[condition] ?? "") !== rule.conditionValue);
+        const otherGroups = new Map<string, typeof group>();
+        result.rows.forEach(row => {
+          const value = String(row.values[condition] ?? "");
+          if (value !== rule.conditionValue) otherGroups.set(value, [...(otherGroups.get(value) ?? []), row]);
+        });
         const missing = (rows: typeof group) => rows.filter(row => row.values[target] == null || String(row.values[target]).trim() === "").length;
-        if (group.length >= 2 && other.length >= 2 && missing(group) === group.length && missing(other) / other.length <= 0.2) matches = group;
+        const observedComparator = [...otherGroups.values()].some(rows => rows.length >= 5 && missing(rows) / rows.length <= 0.1);
+        if (group.length >= 2 && missing(group) / group.length >= 0.95 && observedComparator) matches = group;
       }
     }
     const sources = new Set(matches.map(row => row.sourceRow));
@@ -159,13 +164,12 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       result.issues.push({ id: `category:${row.sourceRow}:${column}`, kind: "category", policy: "automatic", message: "cleaner.issueCategory", source, column, value: mapping.from, proposed: mapping.to });
       row.values[column] = mapping.to;
     });
-    else if (result.rows.some(r => r.values[column] === mapping.from)) {
-      const row = result.rows.find(r => r.values[column] === mapping.from)!;
-      const review: QualityIssue = { id: `category:${column}:${mapping.from}`, kind: "category", policy: "review", message: "cleaner.issueCategoryReview",
+    else result.rows.filter(row => row.values[column] === mapping.from).forEach(row => {
+      const review: QualityIssue = { id: `category:${row.sourceRow}:${column}`, kind: "category", policy: "review", message: "cleaner.issueCategoryReview",
         source: { sheet: result.candidate.sheet, row: row.sourceRow, column: result.columns[column]!.sourceColumn }, column,
         value: mapping.from, proposed: mapping.to, group: `category:${column}:${mapping.from}` };
-      result.issues.push(review);
-    }
+      if (!result.issues.some(item => item.id === review.id)) result.issues.push(review);
+    });
   }
   for (const treatment of plan.missingTreatments) {
     if (treatment.method === "preserve") continue;
