@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { AppHeader } from "@/components/layout/AppHeader";
-import { UploadWorkspace } from "@/components/upload/UploadWorkspace";
+import { CleanerWorkspace } from "@/components/cleaning/CleanerWorkspace";
 
-const TITLE = "The Analyst — AI Data Analyst";
+const TITLE = "The Analyst — AI Data Cleaner";
 const DESCRIPTION =
-  "Upload Excel or CSV datasets as the starting point for dashboards and evidence-based business insights.";
+  "Clean Excel and CSV datasets with validated AI-assisted repairs and download a cleaned Excel file.";
 
 // The home route ships no og:image, so serve-time hosting can inject the
 // project's social preview (explicit og:image or latest screenshot).
@@ -28,7 +28,7 @@ function Index() {
     <div className="min-h-dvh bg-background">
       <AppHeader />
       <main>
-        <UploadWorkspace />
+        <CleanerWorkspace />
       </main>
     </div>
   );

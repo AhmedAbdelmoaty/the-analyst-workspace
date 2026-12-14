@@ -5,14 +5,14 @@ import type { CleaningResult } from "./types";
 function safeString(value: string): string {
   return /^[\s\u0000-\u001f]*[=+@\-\t\r]/.test(value) ? `'${value}` : value;
 }
-function cell(value: Cell) {
-  if (value === null) return { value: null, type: String };
+function cell(value: Cell): Row[number] {
+  if (value === null) return null;
   if (value instanceof Date) return { value, type: Date, format: "yyyy-mm-dd" };
   if (typeof value === "number") return { value, type: Number };
   if (typeof value === "boolean") return { value, type: Boolean };
   return { value: safeString(value), type: String };
 }
-const text = (value: string) => ({ value: safeString(value), type: String });
+const text = (value: string): Row[number] => ({ value: safeString(value), type: String });
 
 export function cleanedFilename(originalName: string): string {
   const base = originalName.replace(/\.[^.]+$/, "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 100) || "dataset";

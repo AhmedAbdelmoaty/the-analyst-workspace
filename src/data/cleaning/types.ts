@@ -26,6 +26,7 @@ export interface ColumnProfile {
   numeric?: { min: number; max: number; mean: number };
   ambiguous: number;
   leadingZero: boolean;
+  patterns: { decimalComma: number; decimalDot: number; separatorAmbiguous: number; negative: number; isoDate: number; localDate: number };
 }
 export interface QualityIssue {
   id: string;
@@ -37,6 +38,7 @@ export interface QualityIssue {
   value?: CleaningValue;
   proposed?: CleaningValue;
   group?: string;
+  suggestedMethod?: string;
 }
 export interface Change { source: SourceRef; before: CleaningValue; after: CleaningValue; method: string; basis: "observed" | "reconstructed" | "estimated"; issueId?: string }
 export interface CleanRow { sourceRow: number; values: CleaningValue[] }

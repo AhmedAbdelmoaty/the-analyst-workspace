@@ -82,15 +82,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "The Analyst — AI Data Analyst" },
+      { title: "The Analyst — AI Data Cleaner" },
       {
         name: "description",
-        content: "AI-powered business data analysis for Excel and CSV datasets.",
+        content: "AI-assisted Excel and CSV cleaning with a downloadable cleaned workbook.",
       },
-      { property: "og:title", content: "The Analyst — AI Data Analyst" },
+      { property: "og:title", content: "The Analyst — AI Data Cleaner" },
       {
         property: "og:description",
-        content: "AI-powered business data analysis for Excel and CSV datasets.",
+        content: "AI-assisted Excel and CSV cleaning with a downloadable cleaned workbook.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

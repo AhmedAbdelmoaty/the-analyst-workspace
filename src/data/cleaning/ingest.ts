@@ -6,9 +6,11 @@ const filled = (v: Cell) => v !== null && String(v).trim() !== "";
 const density = (row: Cell[]) => row.filter(filled).length;
 const texty = (v: Cell) => typeof v === "string" && !!v.trim() && !/^[-+]?\d+(?:[.,]\d+)?$/.test(v.trim());
 const cellKind = (v: Cell) => v instanceof Date ? "date" : typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : texty(v) ? "text" : filled(v) ? "number" : "empty";
+const HEADER_HINT = /id|name|city|department|date|price|quantity|total|amount|status|region|code|رقم|اسم|مدينة|قسم|تاريخ|سعر|كمية|إجمالي|حالة|منطقة/i;
 
 function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number, end: number, ordinal: number): TableCandidate | null {
   const sheet = workbook.sheets[sheetIndex];
+  if (!sheet) return null;
   const rows = sheet.rows;
   const dense = Array.from({ length: end - start + 1 }, (_, i) => start + i).filter(i => density(rows[i] ?? []) >= 2);
   if (dense.length < 2) return null;
@@ -20,15 +22,15 @@ function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number
     const names = row.filter(filled).map(v => String(v).trim().toLowerCase());
     const unique = new Set(names).size / Math.max(1, names.length);
     const textRatio = row.filter(texty).length / Math.max(1, n);
-    const followingNumbers = next.some(r => r.some(v => cellKind(v) === "number"));
-    const kindSimilarity = next.length ? next.reduce((sum, r) => sum + row.reduce((s, v, k) => s + (cellKind(v) === cellKind(r[k] ?? null) ? 1 : 0), 0) / Math.max(row.length, 1), 0) / next.length : 0;
-    const score = textRatio * 3 + unique + (followingNumbers ? 0.7 : 0) + (n >= Math.max(2, width * 0.7) ? 0.6 : 0) - kindSimilarity * 1.2;
-    return { i, score, n, textRatio };
+    const followingNumbers = !row.some(v => cellKind(v) === "number") && next.some(r => r.some(v => cellKind(v) === "number"));
+    const kindSimilarity = next.length ? next.reduce<number>((sum, r) => sum + row.reduce<number>((s, v, k) => s + (cellKind(v) === cellKind(r[k] ?? null) ? 1 : 0), 0) / Math.max(row.length, 1), 0) / next.length : 0;
+    const score = textRatio * 3 + unique + (followingNumbers ? 0.7 : 0) + (n >= Math.max(2, width * 0.7) ? 0.6 : 0) - kindSimilarity * 1.2 - (next.length < 2 ? 2 : 0);
+    return { i, score, n, textRatio, followingNumbers, kindSimilarity, hint: row.some(v => typeof v === "string" && HEADER_HINT.test(v)) };
   });
   const best = candidates.sort((a, b) => b.score - a.score)[0];
   if (!best) return null;
-  const hasHeader = best.textRatio >= 0.55 && best.score >= 2.2;
-  const headerRow = hasHeader ? best.i : null;
+  const hasHeader = best.textRatio >= 0.55 && best.score >= 2.2 && (best.hint || best.followingNumbers || best.kindSimilarity < 0.65);
+  const headerRow = hasHeader ? (dense.find(i => i < best.i && JSON.stringify((rows[i] ?? []).map(v => String(v ?? "").trim().toLocaleLowerCase())) === JSON.stringify((rows[best.i] ?? []).map(v => String(v ?? "").trim().toLocaleLowerCase()))) ?? best.i) : null;
   const firstDataRow = headerRow === null ? dense[0] : dense.find(i => i > headerRow);
   if (firstDataRow === undefined) return null;
   const dataRows = dense.filter(i => i >= firstDataRow);
@@ -45,7 +47,7 @@ function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number
     id: `${sheetIndex}:${ordinal}`, sheetIndex, sheet: sheet.name, headerRow: headerRow === null ? null : headerRow + 1,
     firstDataRow: firstDataRow + 1, lastDataRow: dataRows.at(-1)! + 1, columns, score,
     preview: dataRows.slice(0, 3).map(i => columns.map(j => String(rows[i]?.[j] ?? ""))),
-    warning: regularity < 0.6 ? "irregular" : undefined,
+    ...(regularity < 0.6 ? { warning: "irregular" } : {}),
   };
 }
 

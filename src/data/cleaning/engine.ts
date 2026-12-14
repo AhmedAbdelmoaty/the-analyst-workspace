@@ -9,14 +9,14 @@ const QUANTITY = /quantity|qty|units|كمية|عدد الوحدات/i;
 const PRICE = /unit.?price|price.?per|سعر الوحدة|ثمن الوحدة/i;
 const DATE = /date|time|تاريخ|وقت/i;
 const PERCENT = /percent|percentage|rate|نسبة|معدل/i;
-const blank = (v: Cell) => v === null || (typeof v === "string" && v.trim() === "");
+const blank = (v: Cell | undefined) => v == null || (typeof v === "string" && v.trim() === "");
 const digits = (s: string) => s.replace(/[٠-٩۰-۹]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c) >= 0 ? "٠١٢٣٤٥٦٧٨٩".indexOf(c) : "۰۱۲۳۴۵۶۷۸۹".indexOf(c)));
-const plain = (v: Cell) => v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? "");
+const plain = (v: Cell | undefined) => v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? "");
 const reference = (sheet: string, row: number, column: number): SourceRef => ({ sheet, row, column });
 
-export function parseSafeNumber(value: Cell): { value: number | null; ambiguous: boolean; unit?: string; percentage?: boolean } {
-  if (typeof value === "number") return { value: Number.isFinite(value) ? value : null, ambiguous: false };
-  if (typeof value !== "string" || !value.trim()) return { value: null, ambiguous: false };
+export function parseSafeNumber(value: Cell | undefined): { value: number | null; ambiguous: boolean; unit: string | undefined; percentage?: boolean } {
+  if (typeof value === "number") return { value: Number.isFinite(value) ? value : null, ambiguous: false, unit: undefined };
+  if (typeof value !== "string" || !value.trim()) return { value: null, ambiguous: false, unit: undefined };
   let s = digits(value.trim()).replace(/\u00a0/g, " ");
   const percentage = /[%٪]$/.test(s);
   if (percentage) s = s.replace(/[%٪]$/, "").trim();
@@ -28,7 +28,7 @@ export function parseSafeNumber(value: Cell): { value: number | null; ambiguous:
   const commas = (s.match(/,/g) ?? []).length, dots = (s.match(/\./g) ?? []).length;
   if (commas && dots) {
     const decimal = s.lastIndexOf(",") > s.lastIndexOf(".") ? "," : ".";
-    const groups = s.split(decimal)[0].split(decimal === "," ? "." : ",");
+    const groups = (s.split(decimal)[0] ?? "").split(decimal === "," ? "." : ",");
     if (groups.slice(1).some(g => g.length !== 3) || s.split(decimal).length !== 2) return { value: null, ambiguous: true, unit, percentage };
     s = decimal === "," ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
   } else if (commas || dots) {
@@ -45,17 +45,17 @@ export function parseSafeNumber(value: Cell): { value: number | null; ambiguous:
   return { value: Number.isFinite(number) ? number : null, ambiguous: false, unit, percentage };
 }
 
-export function parseSafeDate(value: Cell): { value: Date | null; ambiguous: boolean } {
+export function parseSafeDate(value: Cell | undefined): { value: Date | null; ambiguous: boolean } {
   if (value instanceof Date) return { value: Number.isFinite(value.getTime()) ? value : null, ambiguous: false };
   if (typeof value !== "string") return { value: null, ambiguous: false };
   const s = digits(value.trim());
   let year: number, month: number, day: number;
   const iso = s.match(/^(\d{4})[-/]([0-1]?\d)[-/]([0-3]?\d)$/);
-  if (iso) { year = +iso[1]; month = +iso[2]; day = +iso[3]; }
+  if (iso) { year = +iso[1]!; month = +iso[2]!; day = +iso[3]!; }
   else {
     const local = s.match(/^([0-3]?\d)[-/]([0-3]?\d)[-/](\d{4})$/);
     if (!local) return { value: null, ambiguous: false };
-    const a = +local[1], b = +local[2]; year = +local[3];
+    const a = +local[1]!, b = +local[2]!; year = +local[3]!;
     if (a <= 12 && b <= 12) return { value: null, ambiguous: true };
     day = a > 12 ? a : b; month = a > 12 ? b : a;
   }
@@ -85,8 +85,9 @@ function issue(id: string, kind: QualityIssue["kind"], policy: QualityIssue["pol
   return { id, kind, policy, message, source, ...more };
 }
 
-export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate): CleaningResult {
+export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, options: { verifiedUniqueColumn?: string } = {}): CleaningResult {
   const sheet = workbook.sheets[candidate.sheetIndex];
+  if (!sheet) throw new Error("INVALID_SHEET_REFERENCE");
   const header = candidate.headerRow === null ? null : sheet.rows[candidate.headerRow - 1];
   const seenHeaders = new Map<string, number>();
   const headers = candidate.columns.map((c, i) => {
@@ -97,10 +98,14 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate): C
     return count === 1 ? base : `${base} (${count})`;
   });
   const issues: QualityIssue[] = [], changes: Change[] = [], exclusions: CleaningResult["exclusions"] = [];
+  for (let rowNo = 1; rowNo < (candidate.headerRow ?? candidate.firstDataRow); rowNo++) {
+    const values = sheet.rows[rowNo - 1] ?? [];
+    if (values.some(v => !blank(v))) exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "introductory_content", values });
+  }
   headers.forEach((name, i) => {
-    const original = header?.[candidate.columns[i]] ?? null;
+    const original = header?.[candidate.columns[i]!] ?? null;
     if (name !== plain(original).trim()) {
-      const source = reference(sheet.name, candidate.headerRow ?? 0, candidate.columns[i] + 1);
+      const source = reference(sheet.name, candidate.headerRow ?? 0, candidate.columns[i]! + 1);
       changes.push({ source, before: original, after: name, method: "header_name", basis: "observed" });
     }
   });
@@ -112,44 +117,71 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate): C
     const sameHeader = header && candidate.columns.every((c, i) => plain(raw[c] ?? null).trim().toLocaleLowerCase() === plain(header[c] ?? null).trim().toLocaleLowerCase());
     if (sameHeader) { exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "repeated_header", values: raw }); continue; }
     if (raw.some((v, c) => !candidate.columns.includes(c) && !blank(v))) {
-      issues.push(issue(`structure:${rowNo}`, "structure", "review", "Non-table content appears beside this row and remains in the audit record.", reference(sheet.name, rowNo, 0)));
+      issues.push(issue(`structure:${rowNo}`, "structure", "review", "cleaner.issueStructure", reference(sheet.name, rowNo, 0)));
       exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "non_table_cells", values: raw });
+    }
+    if (values.some(v => typeof v === "string" && /^(subtotal|grand total|total|المجموع|الإجمالي|الاجمالي)\b/i.test(v.trim()))) {
+      issues.push(issue(`subtotal:${rowNo}`, "subtotal", "review", "cleaner.issueSubtotal", reference(sheet.name, rowNo, 0)));
     }
     sourceRows.push({ sourceRow: rowNo, values });
   }
   if (!sourceRows.length) throw new Error("NO_DATA_ROWS");
   const columns: ColumnProfile[] = headers.map((name, i) => {
-    const values = sourceRows.map(r => r.values[i]);
+    const values = sourceRows.map(r => r.values[i] ?? null);
     const inferred = typeOfColumn(name, values);
     const freq = new Map<string, number>();
     values.filter(v => !blank(v)).forEach(v => { const k = plain(v).trim(); freq.set(k, (freq.get(k) ?? 0) + 1); });
     const numbers = values.map(parseSafeNumber).map(x => x.value).filter((x): x is number => x !== null);
-    return { name, sourceColumn: candidate.columns[i] + 1, ...inferred, missing: values.filter(blank).length, distinct: freq.size,
+    const strings = values.filter((v): v is string => typeof v === "string");
+    const patterns = { decimalComma: strings.filter(v => /\d,\d{1,2}$/.test(digits(v))).length,
+      decimalDot: strings.filter(v => /\d\.\d{1,2}$/.test(digits(v))).length,
+      separatorAmbiguous: values.map(parseSafeNumber).filter(x => x.ambiguous).length,
+      negative: values.filter(v => typeof v === "number" ? v < 0 : typeof v === "string" && /^[-−]/.test(v.trim())).length,
+      isoDate: strings.filter(v => /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(digits(v.trim()))).length,
+      localDate: strings.filter(v => /^\d{1,2}[-/]\d{1,2}[-/]\d{4}$/.test(digits(v.trim()))).length };
+    return { name, sourceColumn: candidate.columns[i]! + 1, ...inferred, patterns, missing: values.filter(blank).length, distinct: freq.size,
       frequencies: [...freq].sort((a,b) => b[1]-a[1]).slice(0, 30).map(([value,count]) => ({value,count})),
-      numeric: numbers.length ? { min: Math.min(...numbers), max: Math.max(...numbers), mean: numbers.reduce((a,b)=>a+b,0)/numbers.length } : undefined };
+      ...(numbers.length ? { numeric: { min: Math.min(...numbers), max: Math.max(...numbers), mean: numbers.reduce((a,b)=>a+b,0)/numbers.length } } : {}) };
   });
   const rows = sourceRows.map(r => ({ sourceRow: r.sourceRow, values: [...r.values] }));
+  for (let rowNo = candidate.lastDataRow + 1; rowNo <= sheet.rows.length; rowNo++) {
+    const values = sheet.rows[rowNo - 1] ?? [];
+    if (values.some(v => !blank(v))) exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "outside_selected_table", values });
+  }
   for (const row of rows) for (let i = 0; i < columns.length; i++) {
-    const col = columns[i], before = row.values[i], source = reference(sheet.name, row.sourceRow, col.sourceColumn);
-    if (blank(before)) { issues.push(issue(`missing:${row.sourceRow}:${i}`, "missing", "unresolved", "Value is missing; no verified replacement is available.", source, { column: i, value: before, group: `missing:${i}` })); continue; }
+    const col = columns[i]!, before = row.values[i] ?? null, source = reference(sheet.name, row.sourceRow, col.sourceColumn);
+    if (blank(before)) { issues.push(issue(`missing:${row.sourceRow}:${i}`, "missing", "unresolved", "cleaner.issueMissing", source, { column: i, value: before, group: `missing:${i}` })); continue; }
     let after: CleaningValue = before;
     if (typeof before === "string") {
       after = before.trim();
       if (col.type === "number" || col.type === "percentage") {
         const parsed = parseSafeNumber(after);
-        if (parsed.ambiguous) issues.push(issue(`number:${row.sourceRow}:${i}`, "ambiguous", "review", "Number separator is ambiguous; original text was preserved.", source, { column: i, value: before, group: `number:${i}` }));
+        if (parsed.ambiguous) issues.push(issue(`number:${row.sourceRow}:${i}`, "ambiguous", "review", "cleaner.issueNumber", source, { column: i, value: before, group: `number:${i}` }));
         else if (parsed.value !== null) {
-          if (parsed.unit) issues.push(issue(`unit:${row.sourceRow}:${i}`, "ambiguous", "review", "Currency or unit must be checked before removing its label.", source, { column: i, value: before, group: `unit:${i}` }));
+          if (parsed.unit) issues.push(issue(`unit:${row.sourceRow}:${i}`, "ambiguous", "review", "cleaner.issueUnit", source, { column: i, value: before, group: `unit:${i}` }));
           else after = col.type === "percentage" && parsed.percentage ? parsed.value / 100 : parsed.value;
         }
       } else if (col.type === "date") {
         const parsed = parseSafeDate(after);
-        if (parsed.ambiguous) issues.push(issue(`date:${row.sourceRow}:${i}`, "ambiguous", "review", "Day and month order is ambiguous; original text was preserved.", source, { column: i, value: before, group: `date:${i}` }));
+        if (parsed.ambiguous) issues.push(issue(`date:${row.sourceRow}:${i}`, "ambiguous", "review", "cleaner.issueDate", source, { column: i, value: before, group: `date:${i}` }));
         else if (parsed.value) after = parsed.value;
-        else issues.push(issue(`invalid-date:${row.sourceRow}:${i}`, "invalid", "unresolved", "Date could not be validated.", source, { column: i, value: before }));
+        else issues.push(issue(`invalid-date:${row.sourceRow}:${i}`, "invalid", "unresolved", "cleaner.issueInvalidDate", source, { column: i, value: before }));
       }
     }
     if (after !== before) { row.values[i] = after; changes.push({ source, before, after, method: typeof after === "string" ? "trim" : col.type === "date" ? "date_parse" : "number_parse", basis: "observed" }); }
+  }
+  for (let i = 0; i < columns.length; i++) {
+    if (!["city", "department"].includes(columns[i]!.semantic)) continue;
+    const groups = new Map<string, Map<string, number>>();
+    rows.forEach(r => { const v = r.values[i]; if (typeof v !== "string") return; const key = v.toLocaleLowerCase(); const group = groups.get(key) ?? new Map<string, number>(); group.set(v, (group.get(v) ?? 0)+1); groups.set(key, group); });
+    for (const row of rows) {
+      const before = row.values[i]; if (typeof before !== "string") continue;
+      const variants = groups.get(before.toLocaleLowerCase()); if (!variants || variants.size < 2) continue;
+      const [canonical, count] = [...variants].sort((a,b)=>b[1]-a[1])[0]!;
+      if (before === canonical || count < 2) continue;
+      row.values[i] = canonical;
+      changes.push({ source: reference(sheet.name, row.sourceRow, columns[i]!.sourceColumn), before, after: canonical, method: "category_case", basis: "observed" });
+    }
   }
   // Exact duplicates are removed only with an established record key and no conflicting rows for that key.
   const idIndex = columns.findIndex(c => c.type === "identifier" && ID.test(c.name) && c.missing === 0);
@@ -157,12 +189,19 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate): C
     const byKey = new Map<string, typeof rows>();
     rows.forEach(r => { const key = plain(r.values[idIndex]); byKey.set(key, [...(byKey.get(key) ?? []), r]); });
     const repeated = [...byKey.values()].filter(group => group.length > 1);
-    const conflict = repeated.some(group => group.some(r => JSON.stringify(r.values) !== JSON.stringify(group[0].values)));
-    if (!conflict && repeated.length && byKey.size / rows.length >= 0.7) {
+    const conflict = repeated.some(group => group.some(r => JSON.stringify(r.values) !== JSON.stringify(group[0]!.values)));
+    if (!conflict && repeated.length && byKey.size / rows.length >= 0.7 && options.verifiedUniqueColumn === columns[idIndex]!.name) {
       const drop = new Set<number>();
-      repeated.forEach(group => group.slice(1).forEach(r => { drop.add(r.sourceRow); exclusions.push({ source: reference(sheet.name, r.sourceRow, 0), reason: "verified_duplicate_key_and_record", values: r.values }); issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "automatic", "Exact duplicate of a record with the same verified key was removed.", reference(sheet.name, r.sourceRow, 0))); }));
+      repeated.forEach(group => group.slice(1).forEach(r => { drop.add(r.sourceRow); exclusions.push({ source: reference(sheet.name, r.sourceRow, 0), reason: "verified_duplicate_key_and_record", values: r.values }); issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "automatic", "cleaner.issueDuplicateRemoved", reference(sheet.name, r.sourceRow, 0))); }));
       rows.splice(0, rows.length, ...rows.filter(r => !drop.has(r.sourceRow)));
-    } else if (repeated.length) repeated.forEach(group => group.slice(1).forEach(r => issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "review", "Identifier repeats; record retained because it may be a legitimate repeat or conflict.", reference(sheet.name, r.sourceRow, columns[idIndex].sourceColumn), { column: idIndex, value: r.values[idIndex] }))));
+    } else if (repeated.length) repeated.forEach(group => group.slice(1).forEach(r => issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, columns[idIndex]!.sourceColumn), { column: idIndex, value: r.values[idIndex] ?? null }))));
+  }
+  const seenRecords = new Map<string, number>();
+  for (const row of rows) {
+    const key = JSON.stringify(row.values);
+    if (seenRecords.has(key) && !issues.some(x => x.id === `duplicate:${row.sourceRow}`))
+      issues.push(issue(`duplicate:${row.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, row.sourceRow, 0)));
+    seenRecords.set(key, row.sourceRow);
   }
   // Reconstruct only an explicitly labelled total from a stable quantity × unit-price rule.
   const q = columns.findIndex(c => c.semantic === "quantity" && c.type === "number");
@@ -173,11 +212,59 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate): C
     const consistent = complete.length >= 5 && complete.every(r => Math.abs((r.values[q] as number)*(r.values[p] as number)-(r.values[total] as number)) <= Math.max(0.01, Math.abs(r.values[total] as number)*0.001));
     if (consistent) rows.forEach(r => {
       if (!blank(r.values[total]) || typeof r.values[q] !== "number" || typeof r.values[p] !== "number") return;
-      const after = (r.values[q] as number)*(r.values[p] as number), source = reference(sheet.name, r.sourceRow, columns[total].sourceColumn);
+      const after = (r.values[q] as number)*(r.values[p] as number), source = reference(sheet.name, r.sourceRow, columns[total]!.sourceColumn);
       const missing = issues.find(x => x.id === `missing:${r.sourceRow}:${total}`);
-      if (missing) { missing.policy = "automatic"; missing.message = "Reconstructed from verified quantity × unit price rule."; missing.proposed = after; }
-      changes.push({ source, before: r.values[total], after, method: "verified_quantity_times_unit_price", basis: "reconstructed", issueId: missing?.id }); r.values[total] = after;
+      if (missing) { missing.policy = "automatic"; missing.message = "cleaner.issueReconstructed"; missing.proposed = after; }
+      changes.push({ source, before: r.values[total] ?? null, after, method: "verified_quantity_times_unit_price", basis: "reconstructed", ...(missing ? { issueId: missing.id } : {}) }); r.values[total] = after;
     });
   }
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i]!;
+    if (col.type !== "number" || ["identifier", "quantity", "unit_price"].includes(col.semantic)) continue;
+    const observed = rows.map(r => ({ row: r.sourceRow, value: r.values[i] })).filter((x): x is { row: number; value: number } => typeof x.value === "number").sort((a,b) => a.value-b.value);
+    if (observed.length < 5) continue;
+    const at = (p: number) => observed[Math.floor((observed.length-1)*p)]!.value;
+    const q1 = at(0.25), q3 = at(0.75), iqr = q3-q1;
+    if (iqr <= 0) continue;
+    for (const x of observed) if (x.value < q1-1.5*iqr || x.value > q3+1.5*iqr)
+      issues.push(issue(`outlier:${x.row}:${i}`, "invalid", "unresolved", "cleaner.issueOutlier", reference(sheet.name, x.row, col.sourceColumn), { column: i, value: x.value }));
+  }
   return { candidate, headers, columns, rows, issues, changes, exclusions, aiStatus: "not_requested" };
+}
+
+export function applyManualDecision(base: CleaningResult, issueId: string, decision: "approve" | "preserve" | "value", typedValue?: string): CleaningResult {
+  const target = base.issues.find(x => x.id === issueId);
+  if (!target || target.policy !== "review") throw new Error("INVALID_REVIEW_DECISION");
+  const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes] };
+  const issueItem = result.issues.find(i => i.id === issueId)!;
+  if (decision === "preserve") { issueItem.policy = "unresolved"; return result; }
+  const column = target.column;
+  if (column === undefined) throw new Error("INVALID_REVIEW_COLUMN");
+  let after: CleaningValue;
+  if (decision === "approve") {
+    if (target.proposed === undefined) throw new Error("NO_SUPPORTED_SUGGESTION");
+    after = target.proposed;
+  } else {
+    if (!typedValue?.trim()) throw new Error("EMPTY_REPLACEMENT");
+    const kind = base.columns[column]!.type;
+    if (kind === "number" || kind === "percentage") {
+      const parsed = parseSafeNumber(typedValue);
+      if (parsed.value === null || parsed.ambiguous || parsed.unit) throw new Error("INVALID_NUMERIC_REPLACEMENT");
+      after = kind === "percentage" && parsed.percentage ? parsed.value / 100 : parsed.value;
+    } else if (kind === "date") {
+      const parsed = parseSafeDate(typedValue);
+      if (!parsed.value || parsed.ambiguous) throw new Error("INVALID_DATE_REPLACEMENT");
+      after = parsed.value;
+    } else after = typedValue.trim();
+  }
+  const targets = target.kind === "category" ? result.rows.filter(r => r.values[column] === target.value) : result.rows.filter(r => r.sourceRow === target.source.row);
+  for (const row of targets) {
+    const before = row.values[column];
+    if (before === after) continue;
+    result.changes.push({ source: { sheet: base.candidate.sheet, row: row.sourceRow, column: base.columns[column]!.sourceColumn }, before: before ?? null, after, method: target.suggestedMethod ?? "user_verified", basis: decision === "approve" && target.kind === "missing" ? "estimated" : "observed", issueId });
+    row.values[column] = after;
+  }
+  issueItem.policy = "automatic";
+  issueItem.proposed = after;
+  return result;
 }
