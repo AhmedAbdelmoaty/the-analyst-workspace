@@ -1,0 +1,77 @@
+import { MAX_COLUMNS, MAX_ROWS } from "../file-validation";
+import { parseDataFile, type Cell, type DataWorkbook } from "../parse-file";
+import type { CleaningSession, TableCandidate } from "./types";
+
+const filled = (v: Cell) => v !== null && String(v).trim() !== "";
+const density = (row: Cell[]) => row.filter(filled).length;
+const texty = (v: Cell) => typeof v === "string" && !!v.trim() && !/^[-+]?\d+(?:[.,]\d+)?$/.test(v.trim());
+const cellKind = (v: Cell) => v instanceof Date ? "date" : typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : texty(v) ? "text" : filled(v) ? "number" : "empty";
+
+function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number, end: number, ordinal: number): TableCandidate | null {
+  const sheet = workbook.sheets[sheetIndex];
+  const rows = sheet.rows;
+  const dense = Array.from({ length: end - start + 1 }, (_, i) => start + i).filter(i => density(rows[i] ?? []) >= 2);
+  if (dense.length < 2) return null;
+  const candidates = dense.slice(0, 4).map(i => {
+    const row = rows[i] ?? [];
+    const next = dense.filter(j => j > i).slice(0, 5).map(j => rows[j] ?? []);
+    const n = density(row);
+    const width = Math.max(...next.map(r => density(r)), 0);
+    const names = row.filter(filled).map(v => String(v).trim().toLowerCase());
+    const unique = new Set(names).size / Math.max(1, names.length);
+    const textRatio = row.filter(texty).length / Math.max(1, n);
+    const followingNumbers = next.some(r => r.some(v => cellKind(v) === "number"));
+    const kindSimilarity = next.length ? next.reduce((sum, r) => sum + row.reduce((s, v, k) => s + (cellKind(v) === cellKind(r[k] ?? null) ? 1 : 0), 0) / Math.max(row.length, 1), 0) / next.length : 0;
+    const score = textRatio * 3 + unique + (followingNumbers ? 0.7 : 0) + (n >= Math.max(2, width * 0.7) ? 0.6 : 0) - kindSimilarity * 1.2;
+    return { i, score, n, textRatio };
+  });
+  const best = candidates.sort((a, b) => b.score - a.score)[0];
+  if (!best) return null;
+  const hasHeader = best.textRatio >= 0.55 && best.score >= 2.2;
+  const headerRow = hasHeader ? best.i : null;
+  const firstDataRow = headerRow === null ? dense[0] : dense.find(i => i > headerRow);
+  if (firstDataRow === undefined) return null;
+  const dataRows = dense.filter(i => i >= firstDataRow);
+  const usedColumns = new Set<number>();
+  for (const i of [headerRow, ...dataRows].filter((i): i is number => i !== null)) {
+    (rows[i] ?? []).forEach((v, j) => { if (filled(v)) usedColumns.add(j); });
+  }
+  const columns = [...usedColumns].sort((a, b) => a - b);
+  if (columns.length < 2 || columns.length > MAX_COLUMNS || dataRows.length > MAX_ROWS) return null;
+  const maxWidth = Math.max(...dataRows.slice(0, 30).map(i => density(rows[i] ?? [])));
+  const regularity = dataRows.slice(0, 30).filter(i => density(rows[i] ?? []) >= Math.max(2, maxWidth * 0.6)).length / Math.min(dataRows.length, 30);
+  const score = Math.round((Math.min(dataRows.length, 50) * 0.35 + columns.length + regularity * 8 + (hasHeader ? 3 : 0)) * 10) / 10;
+  return {
+    id: `${sheetIndex}:${ordinal}`, sheetIndex, sheet: sheet.name, headerRow: headerRow === null ? null : headerRow + 1,
+    firstDataRow: firstDataRow + 1, lastDataRow: dataRows.at(-1)! + 1, columns, score,
+    preview: dataRows.slice(0, 3).map(i => columns.map(j => String(rows[i]?.[j] ?? ""))),
+    warning: regularity < 0.6 ? "irregular" : undefined,
+  };
+}
+
+export function findTables(workbook: DataWorkbook): TableCandidate[] {
+  const found: TableCandidate[] = [];
+  workbook.sheets.forEach((sheet, sheetIndex) => {
+    let start = -1; let lastDense = -1; let ordinal = 0;
+    sheet.rows.forEach((row, i) => {
+      if (density(row) >= 2) { if (start < 0) start = i; lastDense = i; }
+      if (start >= 0 && i - lastDense > 2) {
+        const candidate = makeCandidate(workbook, sheetIndex, start, lastDense, ordinal++);
+        if (candidate) found.push(candidate);
+        start = -1;
+      }
+    });
+    if (start >= 0) {
+      const candidate = makeCandidate(workbook, sheetIndex, start, lastDense, ordinal);
+      if (candidate) found.push(candidate);
+    }
+  });
+  return found.sort((a, b) => b.score - a.score);
+}
+
+export async function ingestFile(file: File): Promise<CleaningSession> {
+  const workbook = await parseDataFile(file);
+  const candidates = findTables(workbook);
+  if (!candidates.length) throw new Error("NO_TABULAR_DATA");
+  return { workbook, candidates };
+}
