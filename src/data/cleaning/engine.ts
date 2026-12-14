@@ -12,7 +12,15 @@ const PERCENT = /percent|percentage|rate|نسبة|معدل/i;
 const blank = (v: Cell | undefined) => v == null || (typeof v === "string" && v.trim() === "");
 const digits = (s: string) => s.replace(/[٠-٩۰-۹]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c) >= 0 ? "٠١٢٣٤٥٦٧٨٩".indexOf(c) : "۰۱۲۳۴۵۶۷۸۹".indexOf(c)));
 const plain = (v: Cell | undefined) => v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? "");
+const sameCell = (a: Cell | undefined, b: Cell | undefined) => a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
 const reference = (sheet: string, row: number, column: number): SourceRef => ({ sheet, row, column });
+export function hasVerifiedTotalRule(context: string): boolean {
+  return /(?:total|amount|revenue|الإجمالي|الاجمالي|المجموع)\s*(?:=|equals|يساوي)\s*(?:quantity|qty|الكمية)\s*(?:\*|×|x|times|multiplied by|ضرب|في)\s*(?:unit\s*price|price per unit|سعر الوحدة)/i.test(context);
+}
+export function hasVerifiedUniqueRule(context: string, column: string): boolean {
+  if (/(?:unique|فريد|لا يتكرر)/i.test(context) && context.toLocaleLowerCase().includes(column.toLocaleLowerCase())) return true;
+  return /(?:one row per order|صف واحد لكل طلب)/i.test(context) && /order|طلب/i.test(column);
+}
 
 export function parseSafeNumber(value: Cell | undefined): { value: number | null; ambiguous: boolean; unit: string | undefined; percentage?: boolean } {
   if (typeof value === "number") return { value: Number.isFinite(value) ? value : null, ambiguous: false, unit: undefined };
@@ -85,7 +93,7 @@ function issue(id: string, kind: QualityIssue["kind"], policy: QualityIssue["pol
   return { id, kind, policy, message, source, ...more };
 }
 
-export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, options: { verifiedUniqueColumn?: string } = {}): CleaningResult {
+export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, options: { verifiedUniqueColumn?: string; verifiedTotalRule?: boolean } = {}): CleaningResult {
   const sheet = workbook.sheets[candidate.sheetIndex];
   if (!sheet) throw new Error("INVALID_SHEET_REFERENCE");
   const header = candidate.headerRow === null ? null : sheet.rows[candidate.headerRow - 1];
@@ -107,15 +115,16 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
     if (name !== plain(original).trim()) {
       const source = reference(sheet.name, candidate.headerRow ?? 0, candidate.columns[i]! + 1);
       changes.push({ source, before: original, after: name, method: "header_name", basis: "observed" });
+      issues.push(issue(`header:${i}`, "structure", "automatic", "cleaner.issueHeader", source, { column: i, value: original, proposed: name }));
     }
   });
   const sourceRows = [] as { sourceRow: number; values: Cell[] }[];
   for (let rowNo = candidate.firstDataRow; rowNo <= candidate.lastDataRow; rowNo++) {
     const raw = sheet.rows[rowNo - 1] ?? [];
     const values = candidate.columns.map(c => raw[c] ?? null);
-    if (raw.every(blank)) { exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "blank_row", values: raw }); continue; }
+    if (raw.every(blank)) { exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "blank_row", values: raw }); issues.push(issue(`blank:${rowNo}`, "structure", "automatic", "cleaner.issueBlankRow", reference(sheet.name, rowNo, 0))); continue; }
     const sameHeader = header && candidate.columns.every((c, i) => plain(raw[c] ?? null).trim().toLocaleLowerCase() === plain(header[c] ?? null).trim().toLocaleLowerCase());
-    if (sameHeader) { exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "repeated_header", values: raw }); continue; }
+    if (sameHeader) { exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "repeated_header", values: raw }); issues.push(issue(`repeated-header:${rowNo}`, "structure", "automatic", "cleaner.issueRepeatedHeader", reference(sheet.name, rowNo, 0))); continue; }
     if (raw.some((v, c) => !candidate.columns.includes(c) && !blank(v))) {
       issues.push(issue(`structure:${rowNo}`, "structure", "review", "cleaner.issueStructure", reference(sheet.name, rowNo, 0)));
       exclusions.push({ source: reference(sheet.name, rowNo, 0), reason: "non_table_cells", values: raw });
@@ -181,6 +190,7 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
       if (before === canonical || count < 2) continue;
       row.values[i] = canonical;
       changes.push({ source: reference(sheet.name, row.sourceRow, columns[i]!.sourceColumn), before, after: canonical, method: "category_case", basis: "observed" });
+      issues.push(issue(`category-case:${row.sourceRow}:${i}`, "category", "automatic", "cleaner.issueCategory", reference(sheet.name, row.sourceRow, columns[i]!.sourceColumn), { column: i, value: before, proposed: canonical }));
     }
   }
   // Exact duplicates are removed only with an established record key and no conflicting rows for that key.
@@ -210,7 +220,8 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
   if (q >= 0 && p >= 0 && total >= 0) {
     const complete = rows.filter(r => [q,p,total].every(i => typeof r.values[i] === "number"));
     const consistent = complete.length >= 5 && complete.every(r => Math.abs((r.values[q] as number)*(r.values[p] as number)-(r.values[total] as number)) <= Math.max(0.01, Math.abs(r.values[total] as number)*0.001));
-    if (consistent) rows.forEach(r => {
+    const mixedUnits = rows.some(r => [p,total].some(i => parseSafeNumber(r.values[i]).unit));
+    if (consistent && options.verifiedTotalRule && !mixedUnits) rows.forEach(r => {
       if (!blank(r.values[total]) || typeof r.values[q] !== "number" || typeof r.values[p] !== "number") return;
       const after = (r.values[q] as number)*(r.values[p] as number), source = reference(sheet.name, r.sourceRow, columns[total]!.sourceColumn);
       const missing = issues.find(x => x.id === `missing:${r.sourceRow}:${total}`);
@@ -234,10 +245,10 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
 
 export function applyManualDecision(base: CleaningResult, issueId: string, decision: "approve" | "preserve" | "value", typedValue?: string): CleaningResult {
   const target = base.issues.find(x => x.id === issueId);
-  if (!target || target.policy !== "review") throw new Error("INVALID_REVIEW_DECISION");
+  if (!target || target.policy === "automatic") throw new Error("INVALID_REVIEW_DECISION");
   const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes] };
   const issueItem = result.issues.find(i => i.id === issueId)!;
-  if (decision === "preserve") { issueItem.policy = "unresolved"; return result; }
+  if (decision === "preserve") { issueItem.policy = "unresolved"; issueItem.kept = true; return result; }
   const column = target.column;
   if (column === undefined) throw new Error("INVALID_REVIEW_COLUMN");
   let after: CleaningValue;
@@ -258,13 +269,21 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
     } else after = typedValue.trim();
   }
   const targets = target.kind === "category" ? result.rows.filter(r => r.values[column] === target.value) : result.rows.filter(r => r.sourceRow === target.source.row);
+  let changed = false;
   for (const row of targets) {
     const before = row.values[column];
-    if (before === after) continue;
+    if (sameCell(before, after)) continue;
+    changed = true;
     result.changes.push({ source: { sheet: base.candidate.sheet, row: row.sourceRow, column: base.columns[column]!.sourceColumn }, before: before ?? null, after, method: target.suggestedMethod ?? "user_verified", basis: decision === "approve" && target.kind === "missing" ? "estimated" : "observed", issueId });
     row.values[column] = after;
   }
-  issueItem.policy = "automatic";
+  issueItem.policy = changed ? "automatic" : "unresolved";
   issueItem.proposed = after;
   return result;
+}
+
+export function issueCounts(result: CleaningResult): { found: number; fixed: number; review: number } {
+  const ids = new Map(result.issues.map(item => [item.id, item.policy]));
+  const fixed = [...ids.values()].filter(policy => policy === "automatic").length;
+  return { found: ids.size, fixed, review: ids.size - fixed };
 }

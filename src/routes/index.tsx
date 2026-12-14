@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { CleanerWorkspace } from "@/components/cleaning/CleanerWorkspace";
 
-const TITLE = "The Analyst — AI Data Cleaner";
+const TITLE = "The Analyst";
 const DESCRIPTION =
   "Clean Excel and CSV datasets with validated AI-assisted repairs and download a cleaned Excel file.";
 

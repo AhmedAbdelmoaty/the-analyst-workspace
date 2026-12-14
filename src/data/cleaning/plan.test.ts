@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { DataWorkbook } from "../parse-file";
 import { cleanTable } from "./engine";
 import { findTables } from "./ingest";
-import { applyCleaningPlan, buildCleaningEvidence } from "./plan";
+import { applyCleaningPlan, buildCleaningEvidence, resolvePlannedCandidate } from "./plan";
 
 it("validates an AI plan and applies only well-supported category corrections", () => {
   const workbook: DataWorkbook = { sheets: [{ name: "Cities", rows: [
@@ -13,7 +13,7 @@ it("validates an AI plan and applies only well-supported category corrections", 
   expect(base.rows[3]?.values[1]).toBe("Cario");
   const evidence = buildCleaningEvidence({ workbook, candidates }, base, "orders");
   expect(JSON.stringify(evidence)).not.toContain('"1","Cairo"');
-  const plan = { domain: "orders", recordGrain: "one order per row", selectedTableId: candidates[0]!.id,
+  const plan = { domain: "orders", recordGrain: "one order per row", selectedTableId: candidates[0]!.id, headerRow: candidates[0]!.headerRow,
     tableReason: "tabular records", columnMeanings: [{ column: "City", meaning: "city" }],
     categoryMappings: [
       { column: "City", from: "Cario", to: "Cairo", reason: "common misspelling", risk: "low" },
@@ -24,4 +24,38 @@ it("validates an AI plan and applies only well-supported category corrections", 
   expect(result.rows[4]?.values[1]).toBe("New Cairo");
   expect(result.issues.some(i => i.kind === "category" && i.value === "New Cairo")).toBe(true);
   expect(() => applyCleaningPlan(base, { ...plan, categoryMappings: [{ column: "Invented", from: "x", to: "y", reason: "", risk: "low" }] }, { workbook, candidates })).toThrow();
+});
+
+it("uses the average of two middle values for an even-sized median proposal", () => {
+  const workbook: DataWorkbook = { sheets: [{ name: "Values", rows: [["Record ID", "Amount"], ["a", 10], ["b", 20], ["c", 30], ["d", 40], ["e", null]] }] };
+  const candidates = findTables(workbook), base = cleanTable(workbook, candidates[0]!);
+  const plan = { domain: "records", recordGrain: "record", selectedTableId: candidates[0]!.id, headerRow: candidates[0]!.headerRow, tableReason: "records",
+    columnMeanings: [], categoryMappings: [], missingTreatments: [{ column: "Amount", method: "median", constant: "", reason: "Optional estimate" }],
+    uniqueness: { column: "Record ID", verified: false, reason: "unknown" }, validationRules: [], clarifications: [] };
+  const { result } = applyCleaningPlan(base, plan, { workbook, candidates });
+  expect(result.issues.find(i => i.id === "missing:6:1")?.proposed).toBe(25);
+  expect(result.rows[4]?.values[1]).toBeNull();
+});
+
+it("uses validated AI table, header, and semantic choices for supported corrections", () => {
+  const workbook: DataWorkbook = { sheets: [
+    { name: "Report", rows: [["Metric", "Value"], ["Count", 5], ["Total", 50]] },
+    { name: "Data", rows: [["Area", "Amount"], ["Cairo", 10], ["Cairo", 20], ["Cairo", 30], ["Cario", 40], ["New Cairo", 50]] },
+  ] };
+  const candidates = findTables(workbook);
+  const chosen = candidates.find(c => c.sheet === "Data")!;
+  const plan = { domain: "places", recordGrain: "one record", selectedTableId: chosen.id, headerRow: chosen.headerRow, tableReason: "source data",
+    columnMeanings: [{ column: "Area", meaning: "city" }], categoryMappings: [{ column: "Area", from: "Cario", to: "Cairo", reason: "Common misspelling", risk: "low" }],
+    missingTreatments: [], uniqueness: { column: "", verified: false, reason: "unknown" }, validationRules: [], clarifications: [] };
+  const resolved = resolvePlannedCandidate({ workbook, candidates }, plan as Parameters<typeof resolvePlannedCandidate>[1]);
+  expect(resolved.sheet).toBe("Data");
+  const base = cleanTable(workbook, resolved);
+  expect(base.columns[0]?.semantic).toBe("category");
+  const { result } = applyCleaningPlan(base, plan, { workbook, candidates });
+  expect(result.columns[0]?.semantic).toBe("city");
+  expect(result.rows[3]?.values[0]).toBe("Cairo");
+  expect(result.rows[4]?.values[0]).toBe("New Cairo");
+  const alternate = { ...chosen, headerRow: 1, firstDataRow: 2, headerOptions: [1, 2] };
+  const changedHeader = resolvePlannedCandidate({ workbook, candidates: [alternate] }, { ...plan, headerRow: 2 } as Parameters<typeof resolvePlannedCandidate>[1]);
+  expect(changedHeader.firstDataRow).toBe(3);
 });

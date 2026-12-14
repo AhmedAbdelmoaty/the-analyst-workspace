@@ -7,6 +7,14 @@ const density = (row: Cell[]) => row.filter(filled).length;
 const texty = (v: Cell) => typeof v === "string" && !!v.trim() && !/^[-+]?\d+(?:[.,]\d+)?$/.test(v.trim());
 const cellKind = (v: Cell) => v instanceof Date ? "date" : typeof v === "number" ? "number" : typeof v === "boolean" ? "boolean" : texty(v) ? "text" : filled(v) ? "number" : "empty";
 const HEADER_HINT = /id|name|city|department|date|price|quantity|total|amount|status|region|code|رقم|اسم|مدينة|قسم|تاريخ|سعر|كمية|إجمالي|حالة|منطقة/i;
+const auditHeaders = new Set(["sheet", "row", "column", "action", "before", "after", "basis"]);
+function isCleaningHistory(name: string, rows: Cell[][]): boolean {
+  if (/^(cleaning audit|transformation history|سجل التنظيف)$/i.test(name.trim())) return true;
+  return rows.slice(0, 8).some(row => {
+    const labels = new Set(row.map(v => String(v ?? "").trim().toLowerCase()));
+    return [...auditHeaders].filter(label => labels.has(label)).length >= 5;
+  });
+}
 
 function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number, end: number, ordinal: number): TableCandidate | null {
   const sheet = workbook.sheets[sheetIndex];
@@ -33,7 +41,7 @@ function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number
   const headerRow = hasHeader ? (dense.find(i => i < best.i && JSON.stringify((rows[i] ?? []).map(v => String(v ?? "").trim().toLocaleLowerCase())) === JSON.stringify((rows[best.i] ?? []).map(v => String(v ?? "").trim().toLocaleLowerCase()))) ?? best.i) : null;
   const firstDataRow = headerRow === null ? dense[0] : dense.find(i => i > headerRow);
   if (firstDataRow === undefined) return null;
-  const dataRows = dense.filter(i => i >= firstDataRow);
+  const dataRows = Array.from({ length: end - firstDataRow + 1 }, (_, i) => firstDataRow + i).filter(i => (rows[i] ?? []).some(filled));
   const usedColumns = new Set<number>();
   for (const i of [headerRow, ...dataRows].filter((i): i is number => i !== null)) {
     (rows[i] ?? []).forEach((v, j) => { if (filled(v)) usedColumns.add(j); });
@@ -42,10 +50,15 @@ function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number
   if (columns.length < 2 || columns.length > MAX_COLUMNS || dataRows.length > MAX_ROWS) return null;
   const maxWidth = Math.max(...dataRows.slice(0, 30).map(i => density(rows[i] ?? [])));
   const regularity = dataRows.slice(0, 30).filter(i => density(rows[i] ?? []) >= Math.max(2, maxWidth * 0.6)).length / Math.min(dataRows.length, 30);
-  const score = Math.round((Math.min(dataRows.length, 50) * 0.35 + columns.length + regularity * 8 + (hasHeader ? 3 : 0)) * 10) / 10;
+  const headerNames = headerRow === null ? [] : columns.map(i => String(rows[headerRow]?.[i] ?? ""));
+  const businessSignals = headerNames.filter(name => HEADER_HINT.test(name)).length;
+  const reportPenalty = /summary|report|pivot|ملخص|تقرير/i.test(sheet.name) ? 7 : 0;
+  const score = Math.round((Math.min(dataRows.length, 50) * 0.35 + columns.length + regularity * 8 + (hasHeader ? 3 : 0) + Math.min(6, businessSignals * 1.5) - reportPenalty) * 10) / 10;
+  const headerOptions = candidates.filter(x => x.textRatio >= 0.5 && x.hint && x.i < dataRows.at(-1)!).map(x => x.i + 1);
   return {
     id: `${sheetIndex}:${ordinal}`, sheetIndex, sheet: sheet.name, headerRow: headerRow === null ? null : headerRow + 1,
     firstDataRow: firstDataRow + 1, lastDataRow: dataRows.at(-1)! + 1, columns, score,
+    headerOptions: [...new Set(headerOptions)],
     preview: dataRows.slice(0, 3).map(i => columns.map(j => String(rows[i]?.[j] ?? ""))),
     ...(regularity < 0.6 ? { warning: "irregular" } : {}),
   };
@@ -54,17 +67,19 @@ function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number
 export function findTables(workbook: DataWorkbook): TableCandidate[] {
   const found: TableCandidate[] = [];
   workbook.sheets.forEach((sheet, sheetIndex) => {
-    let start = -1; let lastDense = -1; let ordinal = 0;
+    if (isCleaningHistory(sheet.name, sheet.rows)) return;
+    let start = -1; let lastContent = -1; let ordinal = 0;
     sheet.rows.forEach((row, i) => {
-      if (density(row) >= 2) { if (start < 0) start = i; lastDense = i; }
-      if (start >= 0 && i - lastDense > 2) {
-        const candidate = makeCandidate(workbook, sheetIndex, start, lastDense, ordinal++);
+      if (density(row) >= 2 && start < 0) start = i;
+      if (start >= 0 && row.some(filled)) lastContent = i;
+      if (start >= 0 && i - lastContent > 2) {
+        const candidate = makeCandidate(workbook, sheetIndex, start, lastContent, ordinal++);
         if (candidate) found.push(candidate);
         start = -1;
       }
     });
     if (start >= 0) {
-      const candidate = makeCandidate(workbook, sheetIndex, start, lastDense, ordinal);
+      const candidate = makeCandidate(workbook, sheetIndex, start, lastContent, ordinal);
       if (candidate) found.push(candidate);
     }
   });

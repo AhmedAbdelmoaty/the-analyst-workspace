@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import readExcelFile from "read-excel-file/browser";
 import type { DataWorkbook } from "../parse-file";
-import { cleanTable } from "./engine";
-import { exportCleanedXlsx } from "./export";
+import { applyManualDecision, cleanTable, hasVerifiedTotalRule, issueCounts } from "./engine";
+import { cleanedFilename, exportCleanedXlsx } from "./export";
 import { findTables } from "./ingest";
 
 describe("cleaning known-result fixtures", () => {
@@ -25,7 +25,7 @@ describe("cleaning known-result fixtures", () => {
     const candidates = findTables(workbook);
     expect(candidates[0]?.sheet).toBe("Sales");
     expect(candidates[0]?.headerRow).toBe(3);
-    const result = cleanTable(workbook, candidates[0]!, { verifiedUniqueColumn: "Order ID" });
+    const result = cleanTable(workbook, candidates[0]!, { verifiedUniqueColumn: "Order ID", verifiedTotalRule: true });
     expect(result.rows).toHaveLength(6);
     expect(result.rows[0]?.values[0]).toBe("001");
     expect(result.rows[0]?.values[2]).toBe(2);
@@ -42,6 +42,7 @@ describe("cleaning known-result fixtures", () => {
       reader.readAsArrayBuffer(blob);
     });
     const reopened = (await readExcelFile(buffer)).find(x => x.sheet === "Cleaned data")!.data;
+    expect((await readExcelFile(buffer)).map(x => x.sheet)).toEqual(["Cleaned data"]);
     expect(reopened[1]?.[0]).toBe("001");
     expect(reopened[1]?.[2]).toBe(2);
     expect(reopened[6]?.[4]).toBe(70);
@@ -89,5 +90,47 @@ describe("cleaning known-result fixtures", () => {
     const reopened = (await readExcelFile(buffer)).find(x => x.sheet === "Cleaned data")!.data;
     expect(reopened[1]?.[0]).toBe("Cairo");
     expect(reopened[1]?.[1]).toBe("'=2+2");
+  });
+
+  it("re-uploads business data instead of a larger legacy audit log", async () => {
+    const workbook: DataWorkbook = { sheets: [
+      { name: "Cleaned data", rows: [["Order ID", "City", "Total"], ["001", "Cairo", 10], ["002", "Giza", 20], ["003", "Alex", null]] },
+      { name: "Cleaning audit", rows: [["Sheet", "Row", "Column", "Action", "Before", "After", "Basis"], ...Array.from({ length: 30 }, (_, i) => ["Raw", i + 1, 1, "number_parse", "1", 1, "observed"])] },
+    ] };
+    expect(findTables(workbook).map(c => c.sheet)).toEqual(["Cleaned data"]);
+    const result = cleanTable(workbook, findTables(workbook)[0]!);
+    const blob = await exportCleanedXlsx(result);
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result as ArrayBuffer); reader.onerror = () => reject(reader.error); reader.readAsArrayBuffer(blob); });
+    const reopened = await readExcelFile(buffer);
+    expect(reopened.map(s => s.sheet)).toEqual(["Cleaned data"]);
+    expect(reopened[0]?.data[1]?.[0]).toBe("001");
+    expect(findTables({ sheets: reopened.map(s => ({ name: s.sheet, rows: s.data })) })[0]?.sheet).toBe("Cleaned data");
+    expect(cleanedFilename("orders_cleaned_cleaned.xlsx")).toBe("orders_cleaned.xlsx");
+  });
+
+  it("keeps unresolved values counted and exports a verified manual repair", async () => {
+    const workbook: DataWorkbook = { sheets: [{ name: "HR", rows: [["Employee ID", "Salary", "Department"], ["0001", 100, "HR"], ["0002", null, "HR"], ["0003", 120, "Ops"]] }] };
+    const candidate = findTables(workbook)[0]!;
+    const base = cleanTable(workbook, candidate);
+    const initial = issueCounts(base);
+    expect(initial.found).toBe(initial.fixed + initial.review);
+    expect(base.issues.filter(i => i.policy !== "automatic")).toHaveLength(initial.review);
+    const kept = applyManualDecision(base, "missing:3:1", "preserve");
+    expect(issueCounts(kept).review).toBe(initial.review);
+    const corrected = applyManualDecision(kept, "missing:3:1", "value", "110");
+    expect(issueCounts(corrected)).toEqual({ found: initial.found, fixed: initial.fixed + 1, review: initial.review - 1 });
+    const blob = await exportCleanedXlsx(corrected);
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result as ArrayBuffer); reader.onerror = () => reject(reader.error); reader.readAsArrayBuffer(blob); });
+    const reopened = await readExcelFile(buffer);
+    expect(reopened[0]?.data[2]?.[1]).toBe(110);
+    expect(workbook.sheets[0]?.rows[2]?.[1]).toBeNull();
+  });
+
+  it("requires an explicit verified relationship before filling a missing total", () => {
+    const workbook: DataWorkbook = { sheets: [{ name: "Orders", rows: [["Order ID", "Quantity", "Unit Price", "Total"], ["001",1,10,10], ["002",2,10,20], ["003",3,10,30], ["004",4,10,40], ["005",5,10,50], ["006",6,10,null]] }] };
+    const candidate = findTables(workbook)[0]!;
+    expect(cleanTable(workbook, candidate).rows[5]?.values[3]).toBeNull();
+    expect(hasVerifiedTotalRule("Total = Quantity * Unit Price")).toBe(true);
+    expect(cleanTable(workbook, candidate, { verifiedTotalRule: true }).rows[5]?.values[3]).toBe(60);
   });
 });

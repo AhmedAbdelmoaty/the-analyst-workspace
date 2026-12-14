@@ -14,6 +14,7 @@ export interface TableCandidate {
   score: number;
   preview: string[][];
   warning?: string;
+  headerOptions: number[];
 }
 export interface ColumnProfile {
   name: string;
@@ -39,6 +40,7 @@ export interface QualityIssue {
   proposed?: CleaningValue;
   group?: string;
   suggestedMethod?: string;
+  kept?: boolean;
 }
 export interface Change { source: SourceRef; before: CleaningValue; after: CleaningValue; method: string; basis: "observed" | "reconstructed" | "estimated"; issueId?: string }
 export interface CleanRow { sourceRow: number; values: CleaningValue[] }

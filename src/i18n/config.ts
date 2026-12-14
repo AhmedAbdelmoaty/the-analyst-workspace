@@ -3,7 +3,7 @@ export const LANGUAGES = ["en", "ar"] as const;
 export type Language = (typeof LANGUAGES)[number];
 export type Direction = "ltr" | "rtl";
 
-export const DEFAULT_LANGUAGE: Language = "en";
+export const DEFAULT_LANGUAGE: Language = "ar";
 export const LANGUAGE_STORAGE_KEY = "the-analyst.language";
 
 interface LanguageMeta {
