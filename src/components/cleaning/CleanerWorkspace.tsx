@@ -193,7 +193,8 @@ export function CleanerWorkspace() {
         cleaned = operation.result;
         if (import.meta.env.DEV) {
           console.info("cleaner_agent_result", currentOperationId, externalCalls.current, cleaned.aiStatus,
-            JSON.stringify(outcomeCounts(cleaned)), cleaned.rows.length, cleaned.changes.length, cleaned.validBlanks?.length ?? 0);
+            JSON.stringify(outcomeCounts(cleaned)), cleaned.rows.length, cleaned.changes.length, cleaned.validBlanks?.length ?? 0,
+            JSON.stringify(cleaned.planAudit ?? null));
           if (operation.failureCode) console.warn("cleaner_plan_status", currentOperationId, operation.failureCode);
         }
         setRetryable(externalCalls.current < 3 && retryCodes.has(operation.failureCode ?? ""));

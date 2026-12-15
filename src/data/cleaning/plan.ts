@@ -147,6 +147,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
   if (plan.columnMeanings.some(x => !base.headers.includes(x.column))) throw new Error("INVALID_COLUMN_REFERENCE");
   if (plan.categoryMappings.some(x => !base.headers.includes(x.column)) || plan.missingTreatments.some(x => !base.headers.includes(x.column)) || (plan.missingRules ?? []).some(x => !base.headers.includes(x.column) || x.conditionColumn && !base.headers.includes(x.conditionColumn)) || (plan.consistencyChecks ?? []).some(x => !base.headers.includes(x.leftColumn) || !base.headers.includes(x.rightColumn)) || (plan.formatDecisions ?? []).some(x => !base.headers.includes(x.column))) throw new Error("INVALID_COLUMN_REFERENCE");
   const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), columns: base.columns.map(c => ({ ...c })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], validBlanks: [], aiStatus: "applied" };
+  const audit = { applied: 0, proposed: 0, preserved: 0, rejected: 0 };
   for (const meaning of plan.columnMeanings) {
     const column = result.headers.indexOf(meaning.column);
     const profile = result.columns[column]!;
@@ -157,7 +158,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
   }
   for (const rule of plan.missingRules ?? []) {
     const target = result.headers.indexOf(rule.column);
-    if (rule.kind === "required") continue;
+    if (rule.kind === "required") { audit.preserved++; continue; }
     let matches: typeof result.rows = [];
     if (rule.kind === "optional" && !rule.conditionColumn && /note|comment|remark|description|optional|ملاحظ|تعليق|وصف|اختياري/i.test(rule.column)) matches = result.rows;
     if (["expected_when", "optional"].includes(rule.kind) && rule.conditionColumn && rule.conditionValue) {
@@ -172,6 +173,8 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       }
     }
     const sources = new Set(matches.map(row => row.sourceRow));
+    if (sources.size) audit.preserved++;
+    else audit.rejected++;
     result.issues = result.issues.filter(item => {
       const expected = item.kind === "missing" && item.policy !== "automatic" && item.column === target && sources.has(item.source.row);
       if (expected) result.validBlanks!.push(item.source);
@@ -182,8 +185,9 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     const column = result.headers.indexOf(mapping.column);
     if (!safeCategory(mapping.column) || sensitiveField.test(mapping.column) || result.columns[column]?.type !== "category" ||
       !safeCategoryValue(mapping.from) || !safeCategoryValue(mapping.to) || mapping.from === mapping.to ||
-      !base.rows.some(row => row.values[column] === mapping.to)) continue;
+      !base.rows.some(row => row.values[column] === mapping.to)) { audit.rejected++; continue; }
     const automatic = mapping.risk === "low" && autoCategoryAllowed(result, column, mapping.from, mapping.to);
+    const count = result.issues.length;
     if (automatic) result.rows.forEach(row => {
       if (row.values[column] !== mapping.from) return;
       const source = { sheet: result.candidate.sheet, row: row.sourceRow, column: result.columns[column]!.sourceColumn };
@@ -197,20 +201,25 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
         value: mapping.from, proposed: mapping.to, group: `category:${column}:${mapping.from}`, reason: mapping.reason };
       if (!result.issues.some(item => item.id === review.id)) result.issues.push(review);
     });
+    if (result.issues.length > count) audit[automatic ? "applied" : "proposed"]++;
+    else audit.preserved++;
   }
   const missingPerRow = new Map<number, number>();
   for (const item of result.issues) {
     if (item.kind === "missing" && item.policy !== "automatic") missingPerRow.set(item.source.row, (missingPerRow.get(item.source.row) ?? 0) + 1);
   }
   for (const treatment of plan.missingTreatments) {
-    if (treatment.method === "preserve") continue;
+    if (treatment.method === "preserve") { audit.preserved++; continue; }
     const column = result.headers.indexOf(treatment.column);
     const kind = result.columns[column]!.type;
     const factualField = /date|time|amount|price|total|revenue|cost|freight|salary|status|state|city|location|warehouse|تاريخ|وقت|سعر|تكلفة|إجمالي|راتب|حالة|مدينة|موقع|مخزن/i;
-    if (["identifier", "date", "boolean", "mixed"].includes(kind) || factualField.test(treatment.column) || sensitiveField.test(treatment.column)) continue;
+    if (["identifier", "date", "boolean", "mixed"].includes(kind) || factualField.test(treatment.column) || sensitiveField.test(treatment.column)) {
+      audit.rejected++;
+      continue;
+    }
     const groupIndex = treatment.groupBy ? result.headers.indexOf(treatment.groupBy) : -1;
     if (treatment.groupBy && (groupIndex < 0 || groupIndex === column || !["mean", "median", "mode"].includes(treatment.method) ||
-      !["category", "boolean"].includes(result.columns[groupIndex]!.type) || sensitiveField.test(treatment.groupBy))) continue;
+      !["category", "boolean"].includes(result.columns[groupIndex]!.type) || sensitiveField.test(treatment.groupBy))) { audit.rejected++; continue; }
     const observations = new Map<string, NonNullable<QualityIssue["value"]>[]>();
     for (const row of result.rows) {
       const value = row.values[column];
@@ -233,6 +242,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       const mode = first && first.count > (second?.count ?? 1) ? first.value : undefined;
       return [key, { values, stats, mode }] as const;
     }));
+    let proposed = false;
     result.issues.filter(i => i.kind === "missing" && i.column === column && i.policy !== "automatic").forEach(i => {
       if ((missingPerRow.get(i.source.row) ?? 0) >= Math.max(2, Math.ceil(result.columns.length * .65))) return;
       const rowIndex = result.rows.findIndex(r => r.sourceRow === i.source.row);
@@ -253,6 +263,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       }
       if (kind === "number" && stats?.integers && typeof i.proposed === "number" && !Number.isInteger(i.proposed)) delete i.proposed;
       if (i.proposed === undefined || i.proposed === null) return;
+      proposed = true;
       i.policy = "review"; i.message = "cleaner.issueMissingReview"; i.group = `missing:${column}:${groupIndex}`;
       i.suggestedMethod = `approved_${treatment.method}`;
       i.reason = treatment.reason;
@@ -260,9 +271,11 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       if (stats) i.evidence = { sample: stats.count, mean: stats.mean, median: stats.median, mode: stats.mode, q1: stats.q1, q3: stats.q3 };
       else i.evidence = { sample: values.length };
     });
+    audit[proposed ? "proposed" : "rejected"]++;
   }
   const decidedFormats = new Set<string>();
   for (const decision of plan.formatDecisions ?? []) {
+    let proposed = false, applied = false;
     if (decidedFormats.has(decision.column)) throw new Error("CONFLICTING_FORMAT_DECISIONS");
     decidedFormats.add(decision.column);
     const column = result.headers.indexOf(decision.column);
@@ -291,13 +304,15 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       issue.proposed = parsed;
       issue.group = `format:${column}:${decision.interpretation}`;
       issue.reason = decision.reason;
-      if (!automatic || numberDecision && typeof issue.value === "string" && /^[-+]?\d+\./.test(issue.value.trim())) return;
+      if (!automatic || numberDecision && typeof issue.value === "string" && /^[-+]?\d+\./.test(issue.value.trim())) { proposed = true; return; }
       const row = result.rows.find(item => item.sourceRow === issue.source.row);
       if (!row || row.values[column] !== issue.value) return;
       row.values[column] = parsed;
+      applied = true;
       issue.policy = "automatic";
       result.changes.push({ source: issue.source, before: issue.value ?? null, after: parsed, method: "ai_supported_format", basis: "observed", issueId: issue.id });
     });
+    audit[applied ? "applied" : proposed ? "proposed" : "rejected"]++;
   }
   result.constraints = (plan.consistencyChecks ?? []).flatMap(check => {
     const constraint = {
@@ -306,7 +321,10 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       relation: check.relation,
     };
     const observed = observedRelation(result, constraint);
-    return observed.length >= 5 && observed.filter(item => item.valid).length / observed.length >= .9 ? [constraint] : [];
+    const supported = observed.length >= 5 && observed.filter(item => item.valid).length / observed.length >= .9;
+    audit[supported ? "preserved" : "rejected"]++;
+    return supported ? [constraint] : [];
   });
+  result.planAudit = audit;
   return { result: refreshConsistency(result), plan };
 }

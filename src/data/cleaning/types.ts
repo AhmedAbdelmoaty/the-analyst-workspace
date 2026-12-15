@@ -62,5 +62,6 @@ export interface CleaningResult {
   aiStatus: "not_requested" | "applied" | "unavailable";
   validBlanks?: SourceRef[];
   constraints?: ConsistencyConstraint[];
+  planAudit?: { applied: number; proposed: number; preserved: number; rejected: number };
 }
 export interface CleaningSession { workbook: DataWorkbook; candidates: TableCandidate[] }

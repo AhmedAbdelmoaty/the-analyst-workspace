@@ -69,6 +69,7 @@ it("withholds cell estimates for an incomplete record and requires a record-leve
     { column: "Completion Date", method: "fill_down", constant: "", reason: "Copy previous" },
   ] }, input).result;
   const result = prepareRecordReview(planned);
+  expect(result.planAudit?.rejected).toBe(2);
   expect(result.issues).toMatchObject([{ kind: "incomplete", operation: "exclude", missingColumns: [1, 2, 3, 4] }]);
   expect(outcomeCounts(result)).toEqual({ found: 1, fixed: 0, proposed: 1, unresolved: 0 });
   const excluded = applyManualDecision(result, result.issues[0]!.id, "approve");
