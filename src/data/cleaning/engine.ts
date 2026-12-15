@@ -290,7 +290,7 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
     result.rows = result.rows.filter(item => item.sourceRow !== row.sourceRow);
     result.issues = result.issues.filter(item => item.source.row !== row.sourceRow || item.id === issueId);
     issueItem.policy = "automatic";
-    issueItem.message = "cleaner.issueDuplicateRemoved";
+    issueItem.message = "cleaner.issueUserExcluded";
     return result;
   }
   const column = target.column;
@@ -326,6 +326,7 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
     row.values[column] = after;
   }
   issueItem.policy = changed ? "automatic" : "unresolved";
+  if (changed) issueItem.message = decision === "approve" && target.kind === "missing" && target.suggestedMethod?.startsWith("approved_") ? "cleaner.issueApprovedEstimate" : "cleaner.issueManualCorrected";
   issueItem.proposed = after;
   return result;
 }
