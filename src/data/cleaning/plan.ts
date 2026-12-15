@@ -126,7 +126,7 @@ function autoCategoryAllowed(result: CleaningResult, columnIndex: number, from: 
   const frequency = (v: string) => result.rows.filter(r => r.values[columnIndex] === v).length;
   if (frequency(from) < 1 || frequency(to) < 2 || frequency(from) > frequency(to)) return false;
   if (from.toLocaleLowerCase() === to.toLocaleLowerCase()) return true;
-  if (from.toLocaleLowerCase().includes(to.toLocaleLowerCase()) || to.toLocaleLowerCase().includes(from.toLocaleLowerCase())) return false;
+  if ((from.toLocaleLowerCase().includes(to.toLocaleLowerCase()) || to.toLocaleLowerCase().includes(from.toLocaleLowerCase())) && (/[\s_-]/.test(from) || /[\s_-]/.test(to))) return false;
   const initials = to.split(/[\s_-]+/).map(part => part[0] ?? "").join("").toLocaleLowerCase();
   return distance(from, to) <= (to.length >= 5 ? 2 : 1) || (from.length >= 2 && from.toLocaleLowerCase() === initials && frequency(to) >= 3);
 }

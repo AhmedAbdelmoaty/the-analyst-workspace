@@ -7,7 +7,7 @@ import { applyCleaningPlan, buildCleaningEvidence, resolvePlannedCandidate } fro
 it("validates an AI plan and applies only well-supported category corrections", () => {
   const workbook: DataWorkbook = { sheets: [{ name: "Cities", rows: [
     ["Order ID", "City", "Quantity"], ["1", "Cairo", 1], ["2", "Cairo", 2], ["3", "Cairo", 3],
-    ["4", "Cario", 4], ["5", "New Cairo", 5],
+    ["4", "Cario", 4], ["5", "New Cairo", 5], ["6", "Cairoo", 6],
   ] }] };
   const candidates = findTables(workbook), base = cleanTable(workbook, candidates[0]!);
   expect(base.rows[3]?.values[1]).toBe("Cario");
@@ -18,10 +18,12 @@ it("validates an AI plan and applies only well-supported category corrections", 
     categoryMappings: [
       { column: "City", from: "Cario", to: "Cairo", reason: "common misspelling", risk: "low" },
       { column: "City", from: "New Cairo", to: "Cairo", reason: "similar name", risk: "low" },
+      { column: "City", from: "Cairoo", to: "Cairo", reason: "single-letter suffix", risk: "low" },
     ], missingTreatments: [], uniqueness: { column: "Order ID", verified: false, reason: "insufficient evidence" }, validationRules: [], clarifications: [] };
   const { result } = applyCleaningPlan(base, plan, { workbook, candidates });
   expect(result.rows[3]?.values[1]).toBe("Cairo");
   expect(result.rows[4]?.values[1]).toBe("New Cairo");
+  expect(result.rows[5]?.values[1]).toBe("Cairo");
   expect(result.issues.some(i => i.kind === "category" && i.value === "New Cairo")).toBe(true);
   expect(() => applyCleaningPlan(base, { ...plan, categoryMappings: [{ column: "Invented", from: "x", to: "y", reason: "", risk: "low" }] }, { workbook, candidates })).toThrow();
 });
