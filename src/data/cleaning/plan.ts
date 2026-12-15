@@ -26,6 +26,11 @@ export const cleaningPlanSchema = z.object({
     leftColumn: z.string().max(120), rightColumn: z.string().max(120),
     relation: z.enum(["on_or_after", "less_or_equal", "equal"]),
   }).strict()).max(8).optional(),
+  formatDecisions: z.array(z.object({
+    column: z.string().max(120), kind: z.enum(["date_order", "number_separator"]),
+    interpretation: z.enum(["dmy", "mdy", "grouping", "decimal"]), risk: z.enum(["low", "review"]),
+    reason: z.string().max(240),
+  }).strict()).max(12).optional(),
 }).strict();
 export type CleaningPlan = z.infer<typeof cleaningPlanSchema>;
 
@@ -48,8 +53,9 @@ export const cleaningPlanJsonSchema = {
     investigations: { type: "array", items: { type: "object", additionalProperties: false, properties: { tool: { type: "string", enum: ["column_profile", "conditional_missingness", "category_similarity", "duplicate_keys", "date_number_patterns", "cross_column_relationship"] }, column: { type: "string" }, conditionColumn: { type: "string" } }, required: ["tool", "column", "conditionColumn"] } },
     missingRules: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, kind: { type: "string", enum: ["expected_when", "optional", "required"] }, conditionColumn: { type: "string" }, conditionValue: { type: "string" } }, required: ["column", "kind", "conditionColumn", "conditionValue"] } },
     consistencyChecks: { type: "array", items: { type: "object", additionalProperties: false, properties: { leftColumn: { type: "string" }, rightColumn: { type: "string" }, relation: { type: "string", enum: ["on_or_after", "less_or_equal", "equal"] } }, required: ["leftColumn", "rightColumn", "relation"] } },
+    formatDecisions: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, kind: { type: "string", enum: ["date_order", "number_separator"] }, interpretation: { type: "string", enum: ["dmy", "mdy", "grouping", "decimal"] }, risk: { type: "string", enum: ["low", "review"] }, reason: { type: "string" } }, required: ["column", "kind", "interpretation", "risk", "reason"] } },
   },
-  required: ["domain", "recordGrain", "selectedTableId", "headerRow", "tableReason", "columnMeanings", "categoryMappings", "missingTreatments", "uniqueness", "investigations", "missingRules", "consistencyChecks"],
+  required: ["domain", "recordGrain", "selectedTableId", "headerRow", "tableReason", "columnMeanings", "categoryMappings", "missingTreatments", "uniqueness", "investigations", "missingRules", "consistencyChecks", "formatDecisions"],
 } as const;
 
 export function distance(a: string, b: string): number {
@@ -61,6 +67,14 @@ export function distance(a: string, b: string): number {
     previous = current;
   }
   return previous[y.length]!;
+}
+function interpretSeparator(value: unknown, interpretation: "grouping" | "decimal"): number | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().replace(/[٠-٩۰-۹]/g, digit => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit) >= 0 ? "٠١٢٣٤٥٦٧٨٩".indexOf(digit) : "۰۱۲۳۴۵۶۷۸۹".indexOf(digit)));
+  const match = normalized.match(/^([+-]?\d+)([,.])(\d{3})$/);
+  if (!match) return null;
+  const parsed = Number(interpretation === "grouping" ? `${match[1]}${match[3]}` : `${match[1]}.${match[3]}`);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 const sensitiveCategory = /name|person|employee|customer|client|patient|company|product|address|email|phone|mobile|id|code|sku|اسم|موظف|عميل|مريض|شركة|منتج|عنوان|هاتف|رقم|كود/i;
 const safeCategory = (name: string) => !sensitiveCategory.test(name);
@@ -122,7 +136,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
   if (plan.selectedTableId !== base.candidate.id) throw new Error("INVALID_TABLE_REFERENCE");
   if (plan.headerRow !== base.candidate.headerRow) throw new Error("INVALID_HEADER_REFERENCE");
   if (plan.columnMeanings.some(x => !base.headers.includes(x.column))) throw new Error("INVALID_COLUMN_REFERENCE");
-  if (plan.categoryMappings.some(x => !base.headers.includes(x.column)) || plan.missingTreatments.some(x => !base.headers.includes(x.column)) || (plan.missingRules ?? []).some(x => !base.headers.includes(x.column) || x.conditionColumn && !base.headers.includes(x.conditionColumn)) || (plan.consistencyChecks ?? []).some(x => !base.headers.includes(x.leftColumn) || !base.headers.includes(x.rightColumn))) throw new Error("INVALID_COLUMN_REFERENCE");
+  if (plan.categoryMappings.some(x => !base.headers.includes(x.column)) || plan.missingTreatments.some(x => !base.headers.includes(x.column)) || (plan.missingRules ?? []).some(x => !base.headers.includes(x.column) || x.conditionColumn && !base.headers.includes(x.conditionColumn)) || (plan.consistencyChecks ?? []).some(x => !base.headers.includes(x.leftColumn) || !base.headers.includes(x.rightColumn)) || (plan.formatDecisions ?? []).some(x => !base.headers.includes(x.column))) throw new Error("INVALID_COLUMN_REFERENCE");
   const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), columns: base.columns.map(c => ({ ...c })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], aiStatus: "applied" };
   for (const meaning of plan.columnMeanings) {
     const column = result.headers.indexOf(meaning.column);
@@ -136,8 +150,8 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     const target = result.headers.indexOf(rule.column);
     if (rule.kind === "required") continue;
     let matches: typeof result.rows = [];
-    if (rule.kind === "optional" && /note|comment|remark|optional|ملاحظ|تعليق|اختياري/i.test(rule.column)) matches = result.rows;
-    if (rule.kind === "expected_when" && rule.conditionColumn) {
+    if (rule.kind === "optional" && !rule.conditionColumn && /note|comment|remark|description|optional|ملاحظ|تعليق|وصف|اختياري/i.test(rule.column)) matches = result.rows;
+    if (["expected_when", "optional"].includes(rule.kind) && rule.conditionColumn && rule.conditionValue) {
       const condition = result.headers.indexOf(rule.conditionColumn);
       if (condition >= 0 && ["category", "boolean"].includes(result.columns[condition]!.type)) {
         const group = result.rows.filter(row => String(row.values[condition] ?? "") === rule.conditionValue);
@@ -152,6 +166,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       }
     }
     const sources = new Set(matches.map(row => row.sourceRow));
+    if (import.meta.env.DEV) console.info("cleaner_missing_rule", rule.kind, target, rule.conditionColumn ? result.headers.indexOf(rule.conditionColumn) : -1, matches.length);
     result.issues = result.issues.filter(item => !(item.kind === "missing" && item.column === target && sources.has(item.source.row)));
   }
   for (const mapping of plan.categoryMappings) {
@@ -167,7 +182,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     else result.rows.filter(row => row.values[column] === mapping.from).forEach(row => {
       const review: QualityIssue = { id: `category:${row.sourceRow}:${column}`, kind: "category", policy: "review", message: "cleaner.issueCategoryReview",
         source: { sheet: result.candidate.sheet, row: row.sourceRow, column: result.columns[column]!.sourceColumn }, column,
-        value: mapping.from, proposed: mapping.to, group: `category:${column}:${mapping.from}` };
+        value: mapping.from, proposed: mapping.to, group: `category:${column}:${mapping.from}`, reason: mapping.reason };
       if (!result.issues.some(item => item.id === review.id)) result.issues.push(review);
     });
   }
@@ -175,6 +190,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     if (treatment.method === "preserve") continue;
     const column = result.headers.indexOf(treatment.column);
     const kind = result.columns[column]!.type;
+    if (kind === "identifier") continue;
     const values = result.rows.map(r => r.values[column]).filter((v): v is Exclude<typeof v, null | undefined> => v !== null && v !== undefined && v !== "");
     const numeric = values.filter((v): v is number => typeof v === "number").sort((a,b)=>a-b);
     const sorted = [...values].sort((a,b) => String(a).localeCompare(String(b)));
@@ -182,14 +198,12 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     values.forEach(v => frequency.set(String(v), (frequency.get(String(v)) ?? 0)+1));
     const modes = [...frequency].sort((a,b)=>b[1]-a[1]);
     result.issues.filter(i => i.kind === "missing" && i.column === column && i.policy !== "automatic").forEach(i => {
-      i.policy = "review"; i.message = "cleaner.issueMissingReview"; i.group = `missing:${column}`;
-      i.suggestedMethod = `approved_${treatment.method}`;
       const rowIndex = result.rows.findIndex(r => r.sourceRow === i.source.row);
       if (treatment.method === "mean" && kind === "number" && numeric.length >= 3) i.proposed = numeric.reduce((a,b)=>a+b,0)/numeric.length;
       if (treatment.method === "median" && kind === "number" && numeric.length >= 3) i.proposed = numeric.length % 2 ? numeric[(numeric.length-1)/2]! : (numeric[numeric.length/2-1]! + numeric[numeric.length/2]!)/2;
-      if (treatment.method === "mode" && modes.length && (modes.length === 1 || modes[0]![1] > modes[1]![1])) i.proposed = sorted.find(v => String(v) === modes[0]![0]) ?? null;
-      if (treatment.method === "fill_down" && rowIndex > 0) { const value = result.rows[rowIndex-1]?.values[column]; if (value != null) i.proposed = value; }
-      if (treatment.method === "fill_up" && rowIndex >= 0) { const value = result.rows[rowIndex+1]?.values[column]; if (value != null) i.proposed = value; }
+      if (treatment.method === "mode" && kind !== "date" && modes.length && (modes.length === 1 || modes[0]![1] > modes[1]![1])) i.proposed = sorted.find(v => String(v) === modes[0]![0]) ?? null;
+      if (treatment.method === "fill_down" && rowIndex > 0) { const value = result.rows[rowIndex-1]?.values[column]; if (value != null && value !== "") i.proposed = value; }
+      if (treatment.method === "fill_up" && rowIndex >= 0) { const value = result.rows[rowIndex+1]?.values[column]; if (value != null && value !== "") i.proposed = value; }
       if (treatment.method === "constant" && treatment.constant.trim()) {
         const parsed = kind === "number" || kind === "percentage" ? parseSafeNumber(treatment.constant) : null;
         const date = kind === "date" ? parseSafeDate(treatment.constant) : null;
@@ -197,6 +211,49 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
         else if (date?.value && !date.ambiguous) i.proposed = date.value;
         else if (["category", "text"].includes(kind)) i.proposed = treatment.constant.trim();
       }
+      if (kind === "number" && numeric.length >= 3 && numeric.every(Number.isInteger) && typeof i.proposed === "number" && !Number.isInteger(i.proposed)) delete i.proposed;
+      if (i.proposed === undefined || i.proposed === null) return;
+      i.policy = "review"; i.message = "cleaner.issueMissingReview"; i.group = `missing:${column}`;
+      i.suggestedMethod = `approved_${treatment.method}`;
+      i.reason = treatment.reason;
+    });
+  }
+  const decidedFormats = new Set<string>();
+  for (const decision of plan.formatDecisions ?? []) {
+    if (decidedFormats.has(decision.column)) throw new Error("CONFLICTING_FORMAT_DECISIONS");
+    decidedFormats.add(decision.column);
+    const column = result.headers.indexOf(decision.column);
+    const profile = result.columns[column]!;
+    const dateDecision = decision.kind === "date_order" && profile.type === "date" && ["dmy", "mdy"].includes(decision.interpretation);
+    const numberDecision = decision.kind === "number_separator" && ["number", "percentage"].includes(profile.type) && ["grouping", "decimal"].includes(decision.interpretation);
+    if (!dateDecision && !numberDecision) throw new Error("INVALID_FORMAT_DECISION");
+    const sourceValues = session.workbook.sheets[result.candidate.sheetIndex]?.rows.slice(result.candidate.firstDataRow - 1, result.candidate.lastDataRow).map(row => row[profile.sourceColumn - 1]);
+    const strings = (sourceValues ?? []).filter((value): value is string => typeof value === "string");
+    let strongEvidence = false;
+    if (dateDecision) {
+      const dmy = strings.filter(value => /^([1-3]\d)[-/](0?\d|1[0-2])[-/]\d{4}$/.test(value.trim()) && parseSafeDate(value).value).length;
+      const mdy = strings.filter(value => /^(0?\d|1[0-2])[-/]([1-3]\d)[-/]\d{4}$/.test(value.trim()) && parseSafeDate(value).value).length;
+      strongEvidence = decision.interpretation === "dmy" ? dmy >= 2 && !mdy : mdy >= 2 && !dmy;
+    } else {
+      const commaDecimal = strings.filter(value => /^[+-]?\d+,\d{1,2}$/.test(value.trim())).length;
+      const dotDecimal = strings.filter(value => /^[+-]?\d+\.\d{1,2}$/.test(value.trim())).length;
+      const commaGrouping = strings.filter(value => /^[+-]?\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(value.trim())).length;
+      const dotGrouping = strings.filter(value => /^[+-]?\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(value.trim())).length;
+      strongEvidence = decision.interpretation === "decimal" ? commaDecimal >= 2 && !dotDecimal && !commaGrouping : commaGrouping >= 2 && !dotGrouping;
+    }
+    const automatic = decision.risk === "low" && strongEvidence;
+    result.issues.filter(issue => issue.kind === "ambiguous" && issue.column === column).forEach(issue => {
+      const parsed = dateDecision ? parseSafeDate(issue.value, decision.interpretation as "dmy" | "mdy").value : interpretSeparator(issue.value, decision.interpretation as "grouping" | "decimal");
+      if (parsed === null) return;
+      issue.proposed = parsed;
+      issue.group = `format:${column}:${decision.interpretation}`;
+      issue.reason = decision.reason;
+      if (!automatic || numberDecision && typeof issue.value === "string" && /^[-+]?\d+\./.test(issue.value.trim())) return;
+      const row = result.rows.find(item => item.sourceRow === issue.source.row);
+      if (!row || row.values[column] !== issue.value) return;
+      row.values[column] = parsed;
+      issue.policy = "automatic";
+      result.changes.push({ source: issue.source, before: issue.value ?? null, after: parsed, method: "ai_supported_format", basis: "observed", issueId: issue.id });
     });
   }
   for (const check of plan.consistencyChecks ?? []) {

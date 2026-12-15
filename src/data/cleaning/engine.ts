@@ -230,16 +230,16 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
       repeated.forEach(group => group.slice(1).forEach(r => {
         const exact = JSON.stringify(r.values) === JSON.stringify(group[0]!.values);
         if (exact) { drop.add(r.sourceRow); exclusions.push({ source: reference(sheet.name, r.sourceRow, 0), reason: "verified_duplicate_key_and_record", values: r.values }); }
-        issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", exact ? "automatic" : "review", exact ? "cleaner.issueDuplicateRemoved" : "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, 0), exact ? {} : { column: idIndex, value: r.values[idIndex] ?? null }));
+        issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", exact ? "automatic" : "review", exact ? "cleaner.issueDuplicateRemoved" : "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, 0), exact ? {} : { column: idIndex, value: r.values[idIndex] ?? null, group: `duplicate-key:${idIndex}:${plain(r.values[idIndex])}` }));
       }));
       rows.splice(0, rows.length, ...rows.filter(r => !drop.has(r.sourceRow)));
-    } else if (repeated.length) repeated.forEach(group => group.slice(1).forEach(r => issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, columns[idIndex]!.sourceColumn), { column: idIndex, value: r.values[idIndex] ?? null }))));
+    } else if (repeated.length) repeated.forEach(group => group.slice(1).forEach(r => issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, columns[idIndex]!.sourceColumn), { column: idIndex, value: r.values[idIndex] ?? null, group: `duplicate-key:${idIndex}:${plain(r.values[idIndex])}` }))));
   }
   const seenRecords = new Map<string, number>();
   for (const row of rows) {
     const key = JSON.stringify(row.values);
     if (seenRecords.has(key) && !issues.some(x => x.id === `duplicate:${row.sourceRow}`))
-      issues.push(issue(`duplicate:${row.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, row.sourceRow, 0)));
+      issues.push(issue(`duplicate:${row.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, row.sourceRow, 0), { group: `duplicate-record:${seenRecords.get(key)}` }));
     seenRecords.set(key, row.sourceRow);
   }
   // Reconstruct only an explicitly labelled total from a stable quantity × unit-price rule.
@@ -276,18 +276,33 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
   return { candidate, headers, columns, rows, issues, changes, exclusions, aiStatus: "not_requested" };
 }
 
-export function applyManualDecision(base: CleaningResult, issueId: string, decision: "approve" | "preserve" | "value", typedValue?: string): CleaningResult {
+export function applyManualDecision(base: CleaningResult, issueId: string, decision: "approve" | "preserve" | "value" | "exclude", typedValue?: string): CleaningResult {
   const target = base.issues.find(x => x.id === issueId);
   if (!target || target.policy === "automatic") throw new Error("INVALID_REVIEW_DECISION");
-  const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes] };
+  const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], exclusions: [...base.exclusions] };
   const issueItem = result.issues.find(i => i.id === issueId)!;
   if (decision === "preserve") { issueItem.policy = "unresolved"; issueItem.kept = true; return result; }
+  if (decision === "exclude") {
+    if (target.kind !== "duplicate") throw new Error("INVALID_EXCLUSION_DECISION");
+    const row = result.rows.find(item => item.sourceRow === target.source.row);
+    if (!row) throw new Error("ROW_NOT_FOUND");
+    result.exclusions.push({ source: reference(base.candidate.sheet, row.sourceRow, 0), reason: "user_approved_duplicate", values: [...row.values] });
+    result.rows = result.rows.filter(item => item.sourceRow !== row.sourceRow);
+    result.issues = result.issues.filter(item => item.source.row !== row.sourceRow || item.id === issueId);
+    issueItem.policy = "automatic";
+    issueItem.message = "cleaner.issueDuplicateRemoved";
+    return result;
+  }
   const column = target.column;
   if (column === undefined) throw new Error("INVALID_REVIEW_COLUMN");
   let after: CleaningValue;
   if (decision === "approve") {
     if (target.proposed === undefined) throw new Error("NO_SUPPORTED_SUGGESTION");
     after = target.proposed;
+    const columnType = base.columns[column]!.type;
+    if (columnType === "identifier" && target.kind === "missing") throw new Error("IDENTIFIER_REQUIRES_VERIFIED_VALUE");
+    if (["number", "percentage"].includes(columnType) && (typeof after !== "number" || !Number.isFinite(after))) throw new Error("INVALID_NUMERIC_REPLACEMENT");
+    if (columnType === "date" && (!(after instanceof Date) || !Number.isFinite(after.getTime()))) throw new Error("INVALID_DATE_REPLACEMENT");
   } else {
     if (!typedValue?.trim()) throw new Error("EMPTY_REPLACEMENT");
     const kind = base.columns[column]!.type;
@@ -316,7 +331,11 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
 }
 
 export function issueCounts(result: CleaningResult): { found: number; fixed: number; review: number } {
-  const ids = new Map(result.issues.filter(item => item.kind !== "anomaly").map(item => [item.id, item.policy]));
-  const fixed = [...ids.values()].filter(policy => policy === "automatic").length;
-  return { found: ids.size, fixed, review: ids.size - fixed };
+  const groups = new Map<string, QualityIssue[]>();
+  result.issues.filter(item => item.kind !== "anomaly").forEach(item => {
+    const key = item.group === "incomplete_records" ? `incomplete:${item.source.sheet}:${item.source.row}` : item.id;
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  });
+  const fixed = [...groups.values()].filter(items => items.every(item => item.policy === "automatic")).length;
+  return { found: groups.size, fixed, review: groups.size - fixed };
 }

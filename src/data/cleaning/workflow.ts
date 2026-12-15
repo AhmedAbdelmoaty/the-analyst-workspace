@@ -16,6 +16,7 @@ function mergePlans(first: CleaningPlan, next: CleaningPlan): CleaningPlan {
     missingTreatments: merge(first.missingTreatments, next.missingTreatments, item => item.column),
     missingRules: merge(first.missingRules ?? [], next.missingRules ?? [], item => `${item.column}:${item.conditionColumn}:${item.conditionValue}`),
     consistencyChecks: merge(first.consistencyChecks ?? [], next.consistencyChecks ?? [], item => `${item.leftColumn}:${item.rightColumn}:${item.relation}`),
+    formatDecisions: merge(first.formatDecisions ?? [], next.formatDecisions ?? [], item => item.column),
   };
 }
 
@@ -38,6 +39,7 @@ export async function runCleaningAgent(
   planner: CleaningPlanner,
   selected?: TableCandidate,
   onStage?: (stage: "detecting" | "repairing" | "verifying") => void,
+  onPlanAccepted?: (evidence: Record<string, unknown>, plan: CleaningPlan) => void,
 ): Promise<{ result: CleaningResult; planningCalls: number; failureCode?: string }> {
   const initial = selected ?? session.candidates[0];
   if (!initial) throw new Error("NO_TABULAR_DATA");
@@ -73,6 +75,7 @@ export async function runCleaningAgent(
       const verification = verifyCleaning(session, applied);
       if (!verification.ok) throw new Error("VERIFICATION_FAILED");
       current = applied; currentPlan = plan;
+      onPlanAccepted?.(evidence, response.plan);
       const pending = (response.plan.investigations ?? []).filter(tool => {
         const key = `${tool.tool}:${tool.column}:${tool.conditionColumn}`;
         if (usedTools.has(key)) return false;
@@ -88,7 +91,7 @@ export async function runCleaningAgent(
       if (round === 1 && verification.unresolved === 0) break;
       evidence = {
         ...(selectionChanged ? buildCleaningEvidence(session, applied, context) : initialEvidence),
-        previousPlan: { selectedTableId: plan.selectedTableId, headerRow: plan.headerRow, columnMeanings: plan.columnMeanings, categoryMappings: plan.categoryMappings, missingRules: plan.missingRules, missingTreatments: plan.missingTreatments, consistencyChecks: plan.consistencyChecks },
+        previousPlan: { selectedTableId: plan.selectedTableId, headerRow: plan.headerRow, columnMeanings: plan.columnMeanings, categoryMappings: plan.categoryMappings, missingRules: plan.missingRules, missingTreatments: plan.missingTreatments, consistencyChecks: plan.consistencyChecks, formatDecisions: plan.formatDecisions },
         toolResults,
         verification,
       };

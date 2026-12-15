@@ -1,0 +1,24 @@
+Ticket Code,Zone,State,Closed On,Hours,Priority
+T001,East,Closed,2025-09-01,2,High
+T002,West,Closed,2025-09-02,4,Low
+T003,East,Closed,2025-09-03,3,High
+T004,West,Closed,2025-09-04,5,Low
+T005,East,Closed,2025-09-05,2,High
+T006,Est,Closed,2025-09-06,6,High
+T007,New East,Closed,2025-09-07,4,Low
+T008,West,Closed,2025-09-08,3,Low
+T009,East,Closed,2025-09-09,7,High
+T010,West,Closed,31/02/2025,2,Low
+T011,East,Closed,,5,high
+T012,East,Open,,1,High
+T013,West,Open,,2,Low
+T014,East,Open,,3,High
+T015,West,Open,,4,Low
+T016,East,Open,,5,High
+T017,West,Open,,6,Low
+T018,East,Open,,7,High
+T019,West,Open,,8,Low
+T020,East,Open,,9,High
+T021,West,Open,,10,Low
+T002,West,Closed,2025-09-02,4,Low
+T003,East,Closed,2025-09-03,99,High

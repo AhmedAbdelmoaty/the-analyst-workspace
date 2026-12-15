@@ -4,6 +4,7 @@ import type { DataWorkbook } from "../parse-file";
 import { applyManualDecision, cleanTable, hasVerifiedTotalRule, issueCounts, parseSafeDate } from "./engine";
 import { cleanedFilename, exportCleanedXlsx } from "./export";
 import { findTables } from "./ingest";
+import { verifyCleaning } from "./tools";
 
 describe("cleaning known-result fixtures", () => {
   it("selects the raw sales table, reconstructs a verified total, preserves identifiers and reopens XLSX", async () => {
@@ -151,5 +152,30 @@ describe("cleaning known-result fixtures", () => {
     expect(result.rows.filter(row => row.values[0] === "002")).toHaveLength(2);
     expect(result.issues.find(item => item.id === "duplicate:3")?.policy).toBe("automatic");
     expect(result.issues.find(item => item.id === "duplicate:5")?.policy).toBe("review");
+  });
+
+  it("supports an explicit duplicate exclusion with an undoable source record", () => {
+    const workbook: DataWorkbook = { sheets: [{ name: "Records", rows: [["Record ID", "Amount"], ["001", 10], ["001", 10], ["002", 20], ["003", 30]] }] };
+    const candidates = findTables(workbook);
+    const base = cleanTable(workbook, candidates[0]!);
+    expect(base.rows).toHaveLength(4);
+    const excluded = applyManualDecision(base, "duplicate:3", "exclude");
+    expect(excluded.rows).toHaveLength(3);
+    expect(excluded.exclusions.some(item => item.reason === "user_approved_duplicate" && item.source.row === 3)).toBe(true);
+    expect(verifyCleaning({ workbook, candidates }, excluded).ok).toBe(true);
+    expect(base.rows).toHaveLength(4);
+  });
+
+  it("counts a severely incomplete record once while keeping each missing cell editable", () => {
+    const workbook: DataWorkbook = { sheets: [{ name: "Records", rows: [["Record ID", "A", "B", "C"], ["001", 1, 2, 3], ["002", 2, 3, 4], ["003", 3, 4, 5], ["004", null, null, null]] }] };
+    const candidate = findTables(workbook)[0]!;
+    const base = cleanTable(workbook, candidate);
+    expect(base.issues.filter(item => item.group === "incomplete_records")).toHaveLength(3);
+    expect(issueCounts(base)).toEqual({ found: 1, fixed: 0, review: 1 });
+    const one = applyManualDecision(base, "missing:5:1", "value", "4");
+    expect(issueCounts(one)).toEqual({ found: 1, fixed: 0, review: 1 });
+    const all = applyManualDecision(applyManualDecision(one, "missing:5:2", "value", "5"), "missing:5:3", "value", "6");
+    expect(issueCounts(all)).toEqual({ found: 1, fixed: 1, review: 0 });
+    expect(all.rows[3]?.values).toEqual(["004", 4, 5, 6]);
   });
 });

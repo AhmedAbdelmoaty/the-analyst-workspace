@@ -46,13 +46,15 @@ it("replans after rejecting an invalid operation, then corrects a supported cate
   const initial = cleanTable(workbook, candidates[0]!);
   expect(initial.rows[3]?.values[1]).toBe("Fats Ship");
   let calls = 0;
+  const accepted: CleaningPlan[] = [];
   const result = await runCleaningAgent(session, "", async evidence => {
     calls++;
     if (calls === 1) return { ok: true, plan: { ...plan, categoryMappings: [{ column: "Invented", from: "x", to: "y", risk: "low", reason: "invalid reference" }] } };
     expect(evidence["priorFailure"]).toBe("rejected_operation");
     return { ok: true, plan: { ...plan, categoryMappings: [{ column: "Carrier", from: "Fats Ship", to: "Fast Ship", risk: "low", reason: "strong variant" }] } };
-  });
+  }, undefined, undefined, (_evidence, plan) => accepted.push(plan));
   expect(calls).toBe(2);
+  expect(accepted).toHaveLength(1);
   expect(result.result.rows[3]?.values[1]).toBe("Fast Ship");
   expect(result.result.rows[4]?.values[1]).toBe("Fast Shipping");
   expect(issueCounts(result.result)).toEqual({ found: 1, fixed: 1, review: 0 });
@@ -95,4 +97,12 @@ it("flags a strongly supported date-order exception without changing it", () => 
   expect(result.issues.filter(issue => issue.message === "cleaner.issueConsistency")).toHaveLength(1);
   expect(result.rows[9]?.values[2]).toBeInstanceOf(Date);
   expect((result.rows[9]?.values[2] as Date).toISOString().slice(0, 10)).toBe("2025-08-31");
+});
+
+it("replays an accepted plan with identical values, exclusions, and issue counts", async () => {
+  const accepted: CleaningPlan = { ...plan, categoryMappings: [{ column: "Carrier", from: "Fats Ship", to: "Fast Ship", risk: "low", reason: "supported spelling" }] };
+  const first = await runCleaningAgent(session, "", async () => ({ ok: true, plan: accepted }));
+  const second = await runCleaningAgent(session, "", async () => ({ ok: true, plan: accepted }));
+  expect(JSON.stringify({ rows: first.result.rows, exclusions: first.result.exclusions, counts: issueCounts(first.result) })).toBe(JSON.stringify({ rows: second.result.rows, exclusions: second.result.exclusions, counts: issueCounts(second.result) }));
+  expect(first.result.aiStatus).toBe("applied");
 });

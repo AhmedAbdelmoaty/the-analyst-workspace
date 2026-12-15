@@ -68,4 +68,39 @@ it("recognizes multiple expected-blank statuses without hiding a missing deliver
   const result = applyCleaningPlan(base, plan, { workbook, candidates }).result;
   expect(result.issues.filter(item => item.kind === "missing")).toHaveLength(1);
   expect(result.issues.find(item => item.kind === "missing")?.source.row).toBe(11);
+  const conditionalOptional = { ...plan, missingRules: plan.missingRules.map(rule => rule.conditionValue === "In Transit" ? { ...rule, kind: "optional" as const } : rule) };
+  expect(applyCleaningPlan(base, conditionalOptional, { workbook, candidates }).result.issues.filter(item => item.kind === "missing")).toHaveLength(1);
+});
+
+it("executes a supported number-format decision and keeps uncertain date order for review", () => {
+  const workbook: DataWorkbook = { sheets: [{ name: "Assets", rows: [
+    ["Asset Code", "Measure", "Inspection Date"],
+    ["001", "1,25", "2025-09-01"], ["002", "2,50", "2025-09-02"],
+    ["003", "3,75", "13/09/2025"], ["004", "4,00", "02/03/2025"],
+    ["005", "1,250", "2025-09-05"],
+  ] }] };
+  const candidates = findTables(workbook), base = cleanTable(workbook, candidates[0]!);
+  expect(base.issues.some(item => item.id === "number:6:1")).toBe(true);
+  const plan = { domain: "assets", recordGrain: "asset", selectedTableId: candidates[0]!.id, headerRow: candidates[0]!.headerRow, tableReason: "records", columnMeanings: [], categoryMappings: [], missingTreatments: [], uniqueness: { column: "Asset Code", verified: false, reason: "unknown" }, formatDecisions: [
+    { column: "Measure", kind: "number_separator" as const, interpretation: "decimal" as const, risk: "low" as const, reason: "consistent decimal commas" },
+    { column: "Inspection Date", kind: "date_order" as const, interpretation: "dmy" as const, risk: "review" as const, reason: "one day-first example" },
+  ] };
+  const result = applyCleaningPlan(base, plan, { workbook, candidates }).result;
+  expect(result.rows[4]?.values[1]).toBe(1.25);
+  expect(result.issues.find(item => item.id === "number:6:1")?.policy).toBe("automatic");
+  expect(result.rows[3]?.values[2]).toBe("02/03/2025");
+  expect(result.issues.find(item => item.id === "date:5:2")?.proposed).toBeInstanceOf(Date);
+});
+
+it("never proposes copied identifiers or fractional estimates for integer counts", () => {
+  const workbook: DataWorkbook = { sheets: [{ name: "Stock", rows: [["Item Code", "Packages", "Location"], ["0001", 1, "A"], ["0002", 2, "A"], ["0003", 2, "A"], [null, null, "A"]] }] };
+  const candidates = findTables(workbook), base = cleanTable(workbook, candidates[0]!);
+  const plan = { domain: "stock", recordGrain: "item", selectedTableId: candidates[0]!.id, headerRow: candidates[0]!.headerRow, tableReason: "records", columnMeanings: [], categoryMappings: [], uniqueness: { column: "Item Code", verified: false, reason: "unknown" }, missingTreatments: [
+    { column: "Item Code", method: "mode" as const, constant: "", reason: "repeat identifier" },
+    { column: "Packages", method: "mean" as const, constant: "", reason: "count estimate" },
+  ] };
+  const result = applyCleaningPlan(base, plan, { workbook, candidates }).result;
+  expect(result.issues.find(item => item.id === "missing:5:0")?.proposed).toBeUndefined();
+  expect(result.issues.find(item => item.id === "missing:5:1")?.proposed).toBeUndefined();
+  expect(result.rows[3]?.values).toEqual([null, null, "A"]);
 });
