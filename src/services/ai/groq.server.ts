@@ -95,7 +95,7 @@ export class GroqInsightProvider<
     const key = process.env["GROQ_API_KEY"];
     if (!key || key === "your_groq_api_key_here") throw new AiServiceError("missing_config");
     const body = JSON.stringify({
-      model: process.env["GROQ_MODEL"] || "openai/gpt-oss-120b",
+      model: request.schemaName === "cleaning_plan" ? "openai/gpt-oss-120b" : process.env["GROQ_MODEL"] || "openai/gpt-oss-120b",
       messages: [
         { role: "system", content: request.instructions },
         {

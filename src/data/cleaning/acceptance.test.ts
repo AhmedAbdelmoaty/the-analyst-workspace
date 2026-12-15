@@ -93,3 +93,10 @@ it("preserves signed Arabic numbers and records an explicitly approved estimate"
   });
   expect(csv).toContain('"5","5","Calibration Score","14"');
 });
+
+it("keeps a sparse first record immediately below a recognised header", () => {
+  const input = fixture([["Asset Code", "Reading", "State"], ["0001", null, null], ["0002", 20, "Ready"],
+    ["0003", 22, "Ready"], ["0004", 23, "Ready"]]);
+  expect(input.base.rows[0]).toEqual({ sourceRow: 2, values: ["0001", null, null] });
+  expect(verifyCleaning(input, input.base).ok).toBe(true);
+});

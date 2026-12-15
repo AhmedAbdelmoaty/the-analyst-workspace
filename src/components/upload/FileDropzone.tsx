@@ -52,8 +52,8 @@ export function FileDropzone({
         }}
         onDrop={handleDrop}
         className={cn(
-          "rounded-md border border-dashed transition-colors",
-          dragging ? "border-primary bg-accent" : "border-input bg-muted/40",
+          "rounded-xl border border-dashed transition-colors",
+          dragging ? "border-primary bg-primary/5" : "border-input bg-muted/45",
         )}
       >
         <input
@@ -104,9 +104,9 @@ export function FileDropzone({
             </div>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-3 px-4 py-6 text-center sm:py-8">
-            <span className="flex size-10 items-center justify-center rounded-md bg-accent text-primary">
-              <UploadCloud className="size-5" aria-hidden />
+          <div className="flex flex-col items-center gap-3 px-4 py-7 text-center sm:py-10">
+            <span className="flex size-12 items-center justify-center rounded-xl bg-white text-primary shadow-sm">
+              <UploadCloud className="size-6" aria-hidden />
             </span>
             <div className="flex flex-col gap-1">
               <p className="text-sm font-medium text-foreground sm:text-base">
@@ -114,7 +114,7 @@ export function FileDropzone({
               </p>
               <p className="text-xs text-muted-foreground">{t("upload.or")}</p>
             </div>
-            <Button type="button" className="h-11 px-4 sm:h-10" onClick={openPicker}>
+            <Button type="button" variant="outline" className="h-11 px-4 sm:h-10" onClick={openPicker}>
               {t("upload.browse")}
             </Button>
           </div>

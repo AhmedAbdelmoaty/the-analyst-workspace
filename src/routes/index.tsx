@@ -27,9 +27,7 @@ function Index() {
   return (
     <div className="min-h-dvh bg-background">
       <AppHeader />
-      <main>
-        <CleanerWorkspace />
-      </main>
+      <CleanerWorkspace />
     </div>
   );
 }

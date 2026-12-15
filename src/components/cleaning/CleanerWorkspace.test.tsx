@@ -42,7 +42,7 @@ it("marks the result partial and keeps download available when planning fails", 
   fireEvent.click(screen.getByRole("button", { name: "تنظيف البيانات" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "اكتمل التنظيف جزئيًا." })).toBeInTheDocument(), { timeout: 5000 });
   expect(screen.getByRole("button", { name: "تحميل ملف Excel بعد التنظيف" })).toBeEnabled();
-  expect(screen.queryByRole("heading", { name: "اكتمل تنظيف البيانات!" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "اكتمل فحص بياناتك!" })).not.toBeInTheDocument();
 });
 
 it("prevents duplicate planning from repeated clicks", async () => {
@@ -66,16 +66,33 @@ it("makes every remaining issue reachable from review", async () => {
   fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
   fireEvent.click(screen.getByRole("button", { name: "تنظيف البيانات" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "اكتمل التنظيف جزئيًا." })).toBeInTheDocument(), { timeout: 5000 });
-  fireEvent.click(screen.getByText(/مراجعة المشكلات المتبقية/));
-  fireEvent.click(screen.getByText(/القيمة مفقودة/, { selector: "summary" }));
-  expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(12);
-  fireEvent.click(screen.getByRole("button", { name: "عرض مزيد من المشكلات" }));
-  expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(32);
-  fireEvent.click(screen.getByRole("button", { name: "عرض مزيد من المشكلات" }));
-  expect(screen.getAllByText(/القيمة مفقودة/, { selector: "p" })).toHaveLength(35);
+  fireEvent.click(screen.getByRole("button", { name: /مشكلات غير محسومة/ }));
+  const explanation = screen.getByText(/القيمة مفقودة/, { selector: "span" });
+  fireEvent.click(explanation.closest("summary")!);
+  expect(screen.getAllByRole("row")).toHaveLength(9);
+  for (let page = 0; page < 4; page++) fireEvent.click(screen.getByRole("button", { name: "التالي" }));
+  expect(screen.getAllByRole("row")).toHaveLength(4);
   fireEvent.click(screen.getByRole("button", { name: "الإبقاء على القيم الأصلية للمجموعة" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "التراجع عن آخر قرار" })).toBeInTheDocument());
-  expect(screen.getByText("تحتاج مراجعة", { selector: "span" }).textContent).toContain("35");
+  expect(screen.getByRole("heading", { name: "مشكلات غير محسومة" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "العودة إلى الملف النظيف" }));
+  expect(screen.getByRole("button", { name: /35.*مشكلات غير محسومة/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "تحميل ملف Excel بعد التنظيف" })).toBeEnabled();
+});
+
+it("approves a group of exact duplicates, leaves an exception, and undoes the actual export state", async () => {
+  const { container } = render(<LanguageProvider><CleanerWorkspace /></LanguageProvider>);
+  const csv = "Record ID,Reading\n001,10\n002,20\n003,30\n001,10\n002,20";
+  const file = new File([csv], "group.csv", { type: "text/csv" });
+  Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode(csv).buffer });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole("button", { name: "تنظيف البيانات" }));
+  fireEvent.click(await screen.findByRole("button", { name: /2.*حلول مقترحة/ }));
+  fireEvent.click(screen.getByText("سجلات متطابقة").closest("summary")!);
+  fireEvent.click(screen.getByRole("checkbox", { name: "تضمين 6" }));
+  fireEvent.click(screen.getByRole("button", { name: "اعتماد الاقتراح للمجموعة" }));
+  fireEvent.click(await screen.findByRole("button", { name: "التراجع عن آخر قرار" }));
+  await waitFor(() => expect(screen.getByRole("checkbox", { name: "تضمين 5" })).toBeEnabled());
+  expect(screen.getByRole("checkbox", { name: "تضمين 6" })).not.toBeChecked();
+  expect(planCleaning).toHaveBeenCalledTimes(1);
 });

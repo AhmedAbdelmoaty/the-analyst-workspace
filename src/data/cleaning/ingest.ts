@@ -39,8 +39,8 @@ function makeCandidate(workbook: DataWorkbook, sheetIndex: number, start: number
   if (!best) return null;
   const hasHeader = best.textRatio >= 0.55 && best.score >= 2.2 && (best.hint || best.followingNumbers || best.kindSimilarity < 0.65);
   const headerRow = hasHeader ? (dense.find(i => i < best.i && JSON.stringify((rows[i] ?? []).map(v => String(v ?? "").trim().toLocaleLowerCase())) === JSON.stringify((rows[best.i] ?? []).map(v => String(v ?? "").trim().toLocaleLowerCase()))) ?? best.i) : null;
-  const firstDataRow = headerRow === null ? dense[0] : dense.find(i => i > headerRow);
-  if (firstDataRow === undefined) return null;
+  const firstDataRow = headerRow === null ? dense[0] : headerRow + 1;
+  if (firstDataRow === undefined || firstDataRow > end) return null;
   const dataRows = Array.from({ length: end - firstDataRow + 1 }, (_, i) => firstDataRow + i).filter(i => (rows[i] ?? []).some(filled));
   const usedColumns = new Set<number>();
   for (const i of [headerRow, ...dataRows].filter((i): i is number => i !== null)) {
