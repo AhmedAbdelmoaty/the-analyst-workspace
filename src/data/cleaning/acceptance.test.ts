@@ -4,7 +4,8 @@ import { applyManualDecision, applyReviewGroup, cleanTable, groupReviewIssues, o
 import { estimatedCells, exportEstimateRecord } from "./export";
 import { findTables } from "./ingest";
 import { applyCleaningPlan, buildCleaningEvidence, type CleaningPlan } from "./plan";
-import { verifyCleaning } from "./tools";
+import { inspectCleaningTools, verifyCleaning } from "./tools";
+import { runCleaningAgent } from "./workflow";
 
 function fixture(rows: DataWorkbook["sheets"][number]["rows"]) {
   const workbook: DataWorkbook = { sheets: [{ name: "Quality checks", rows }] };
@@ -99,4 +100,49 @@ it("keeps a sparse first record immediately below a recognised header", () => {
     ["0003", 22, "Ready"], ["0004", 23, "Ready"]]);
   expect(input.base.rows[0]).toEqual({ sourceRow: 2, values: ["0001", null, null] });
   expect(verifyCleaning(input, input.base).ok).toBe(true);
+});
+
+it("uses a selected subgroup investigation to propose comparable estimates with different values", async () => {
+  const input = fixture([
+    ["Asset Code", "Check Method", "Calibration Score"],
+    ...Array.from({ length: 5 }, (_, i) => [`A${i}`, "Optical", i + 10]),
+    ...Array.from({ length: 5 }, (_, i) => [`B${i}`, "Manual", i + 20]),
+    ["Ax", "Optical", null], ["Bx", "Manual", null], ["Cx", "Laser", null],
+  ]);
+  const investigation = { tool: "subgroup_profile" as const, column: "Calibration Score", conditionColumn: "Check Method" };
+  expect(inspectCleaningTools(input.base, [investigation])[0]).toMatchObject({
+    status: "ok", groups: [
+      { label: "Optical", missing: 1, distribution: { count: 5, median: 12 } },
+      { label: "Manual", missing: 1, distribution: { count: 5, median: 22 } },
+    ],
+  });
+  let calls = 0;
+  const run = await runCleaningAgent(input, "", async evidence => {
+    if (++calls === 1) return { ok: true, plan: { ...input.plan, investigations: [investigation] } };
+    expect(evidence["toolResults"]).toMatchObject([{ tool: "subgroup_profile", status: "ok" }]);
+    return { ok: true, plan: { ...input.plan, missingTreatments: [{
+      column: "Calibration Score", groupBy: "Check Method", method: "median", constant: "", reason: "Comparable observations by method",
+    }] } };
+  });
+  expect(calls).toBe(2);
+  const group = groupReviewIssues(run.result, "proposed")[0]!;
+  expect(group.items.map(item => item.proposed)).toEqual([12, 22]);
+  expect(outcomeCounts(run.result)).toEqual({ found: 3, fixed: 0, proposed: 2, unresolved: 1 });
+  const approved = applyReviewGroup(run.result, group.items.map(item => item.id), "approve");
+  expect(approved.rows.slice(-3).map(row => row.values[2])).toEqual([12, 22, null]);
+  expect(verifyCleaning(input, approved).ok).toBe(true);
+});
+
+it("uses a specific user-confirmed unique key even when the model abstains", async () => {
+  const input = fixture([["Ticket Code", "Reading"], ["001", 10], ["002", 20], ["003", 30],
+    ["004", 40], ["005", 50], ["006", 60], ["001", 10], ["002", 25]]);
+  const planner = async () => ({ ok: true as const, plan: input.plan });
+  const result = await runCleaningAgent(input, "Ticket Code is unique and identifies one ticket.", planner);
+  expect(result.result.rows).toHaveLength(7);
+  expect(result.result.rows.filter(row => row.values[0] === "002")).toHaveLength(2);
+  expect(outcomeCounts(result.result)).toEqual({ found: 2, fixed: 1, proposed: 0, unresolved: 1 });
+  const negated = await runCleaningAgent(input, "Ticket Code is not unique. Reading is unique.", planner);
+  expect(negated.result.rows).toHaveLength(8);
+  const scoped = await runCleaningAgent(input, "Ticket Code is unique within each site.", planner);
+  expect(scoped.result.rows).toHaveLength(8);
 });

@@ -1,4 +1,5 @@
 import type { Cell, DataWorkbook } from "../parse-file";
+import { refreshConsistency } from "./consistency";
 import type { Change, CleaningResult, CleaningValue, ColumnProfile, ColumnType, QualityIssue, SourceRef, TableCandidate } from "./types";
 
 const ID = /(^|[\s_-])(id|identifier|code|sku|phone|mobile|tel|postal|zip|رقم|معرف|هوية|كود|رمز|هاتف|جوال|تليفون)([\s_-]|$)/i;
@@ -18,8 +19,12 @@ export function hasVerifiedTotalRule(context: string): boolean {
   return /(?:total|amount|revenue|الإجمالي|الاجمالي|المجموع)\s*(?:=|equals|يساوي)\s*(?:quantity|qty|الكمية)\s*(?:\*|×|x|times|multiplied by|ضرب|في)\s*(?:unit\s*price|price per unit|سعر الوحدة)/i.test(context);
 }
 export function hasVerifiedUniqueRule(context: string, column: string): boolean {
-  if (/(?:unique|فريد|لا يتكرر)/i.test(context) && context.toLocaleLowerCase().includes(column.toLocaleLowerCase())) return true;
-  return /(?:one row per order|صف واحد لكل طلب)/i.test(context) && /order|طلب/i.test(column);
+  const key = column.trim();
+  if (!key) return false;
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const claim = new RegExp("(?:^|[.!؟\\n]\\s*|\\b)" + escaped +
+    "\\s+(?:(?:is|must be)\\s+unique\\b(?!\\s*(?:except|only|within|per|for)\\b)|(?:فريد|لا يتكرر)(?=$|[\\s،؛.]))", "iu");
+  return claim.test(context) || /(?:^|[.!؟]\s*)one row per order(?=$|[.,;])/i.test(context) && /\border\b/i.test(key);
 }
 
 export function parseSafeNumber(value: Cell | undefined): { value: number | null; ambiguous: boolean; unit: string | undefined; percentage?: boolean } {
@@ -390,7 +395,7 @@ export function prepareRecordReview(result: CleaningResult): CleaningResult {
 }
 
 export function applyManualDecision(base: CleaningResult, issueId: string, decision: ReviewDecision, typedValue?: string): CleaningResult {
-  return applyDecision(copyForReview(base), issueId, decision, typedValue);
+  return refreshConsistency(applyDecision(copyForReview(base), issueId, decision, typedValue));
 }
 
 export function issueOutcome(item: QualityIssue): "fixed" | "proposed" | "unresolved" | "valid" {
@@ -424,7 +429,7 @@ export function applyReviewGroup(base: CleaningResult, ids: string[], decision: 
   }
   const next = copyForReview(base);
   for (const item of items) applyDecision(next, item.id, decision);
-  return next;
+  return refreshConsistency(next);
 }
 
 export function issueCounts(result: CleaningResult): { found: number; fixed: number; review: number } {

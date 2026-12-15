@@ -1,6 +1,6 @@
 import type { Cell } from "../parse-file";
 import { parseSafeDate, parseSafeNumber, outcomeCounts, sameCell } from "./engine";
-import { conditionalGroups, numericDistribution, safeCategoryValue, sensitiveField } from "./evidence";
+import { conditionalGroups, conditionKey, numericDistribution, safeCategoryValue, sensitiveField } from "./evidence";
 import type { CleaningResult, CleaningSession } from "./types";
 import type { CleaningPlan } from "./plan";
 
@@ -39,6 +39,29 @@ export function inspectCleaningTools(result: CleaningResult, selected: Investiga
     if (request.tool === "conditional_missingness") {
       if (sensitiveField.test(condition.name) || !["category", "boolean"].includes(condition.type)) return { tool: request.tool, column: column.name, status: "unsafe_or_inapplicable" };
       return { tool: request.tool, column: column.name, conditionColumn: condition.name, status: "ok", groups: conditionalGroups(result, index, conditionIndex).slice(0, 12) };
+    }
+    if (request.tool === "subgroup_profile") {
+      if (!["number", "percentage"].includes(column.type) || !["category", "boolean"].includes(condition.type) ||
+        condition.distinct > 16 || [column.name, condition.name].some(name => sensitiveField.test(name))) {
+        return { tool: request.tool, column: column.name, status: "unsafe_or_inapplicable" };
+      }
+      const groups = new Map<string, { label: string; values: Cell[]; missing: number }>();
+      for (const row of result.rows) {
+        const label = String(row.values[conditionIndex] ?? "").trim();
+        if (!safeCategoryValue(label)) continue;
+        const key = conditionKey(label);
+        const group = groups.get(key) ?? { label, values: [], missing: 0 };
+        const value = row.values[index];
+        if (typeof value === "number") group.values.push(value);
+        else if (!present(value)) group.missing++;
+        groups.set(key, group);
+      }
+      const summaries = [...groups.values()].filter(group => group.values.length >= 5)
+        .sort((a, b) => b.values.length - a.values.length).slice(0, 8).map(group => ({
+          label: group.label, missing: group.missing, distribution: numericDistribution(group.values),
+        }));
+      return { tool: request.tool, column: column.name, conditionColumn: condition.name,
+        status: summaries.length ? "ok" : "insufficient_data", groups: summaries };
     }
     const paired = result.rows.map(row => [parseSafeNumber(row.values[index]).value, parseSafeNumber(row.values[conditionIndex]).value]).filter((pair): pair is number[] => pair[0] !== null && pair[1] !== null);
     if (column.type === "date" && condition.type === "date") {

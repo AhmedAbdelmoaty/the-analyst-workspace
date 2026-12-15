@@ -181,8 +181,11 @@ export function CleanerWorkspace() {
           if (!active(id) || externalCalls.current >= 3) return { ok: false, code: "AI_BUDGET_EXHAUSTED" };
           externalCalls.current++;
           return planCleaning({ data: { language: "en", evidence, operationId: currentOperationId } });
-        }, selected, next => {
-          if (active(id)) setStage(`cleaner.${next}`);
+        }, selected, async next => {
+          if (active(id)) {
+            setStage(`cleaner.${next}`);
+            await yieldPaint();
+          }
         }, (evidence, plan) => {
           if (active(id)) acceptedPlans.current.set(JSON.stringify(evidence), plan);
         });

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { DataWorkbook } from "../parse-file";
-import { cleanTable, issueCounts, parseSafeDate } from "./engine";
+import { applyManualDecision, cleanTable, issueCounts, parseSafeDate } from "./engine";
 import { findTables } from "./ingest";
 import { runCleaningAgent } from "./workflow";
 import { verifyCleaning } from "./tools";
@@ -97,6 +97,12 @@ it("flags a strongly supported date-order exception without changing it", () => 
   expect(result.issues.filter(issue => issue.message === "cleaner.issueConsistency")).toHaveLength(1);
   expect(result.rows[9]?.values[2]).toBeInstanceOf(Date);
   expect((result.rows[9]?.values[2] as Date).toISOString().slice(0, 10)).toBe("2025-08-31");
+  const id = result.issues.find(issue => issue.message === "cleaner.issueConsistency")!.id;
+  const stillInvalid = applyManualDecision(result, id, "value", "2025-08-30");
+  expect(stillInvalid.issues.find(issue => issue.id === id)?.policy).toBe("unresolved");
+  const corrected = applyManualDecision(stillInvalid, id, "value", "2025-09-03");
+  expect(corrected.issues.find(issue => issue.id === id)?.policy).toBe("automatic");
+  expect(verifyCleaning({ workbook: input, candidates: options }, corrected).ok).toBe(true);
 });
 
 it("replays an accepted plan with identical values, exclusions, and issue counts", async () => {

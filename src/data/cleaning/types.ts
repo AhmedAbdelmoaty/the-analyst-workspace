@@ -1,4 +1,5 @@
 import type { Cell, DataWorkbook } from "../parse-file";
+import type { ConsistencyConstraint } from "./consistency";
 
 export type CleaningValue = Cell;
 export type ColumnType = "identifier" | "number" | "percentage" | "date" | "boolean" | "category" | "text" | "mixed";
@@ -41,6 +42,7 @@ export interface QualityIssue {
   group?: string;
   suggestedMethod?: string;
   reason?: string;
+  groupBy?: string;
   kept?: boolean;
   operation?: "exclude";
   relatedRow?: number;
@@ -59,5 +61,6 @@ export interface CleaningResult {
   exclusions: { source: SourceRef; reason: string; values: CleaningValue[] }[];
   aiStatus: "not_requested" | "applied" | "unavailable";
   validBlanks?: SourceRef[];
+  constraints?: ConsistencyConstraint[];
 }
 export interface CleaningSession { workbook: DataWorkbook; candidates: TableCandidate[] }

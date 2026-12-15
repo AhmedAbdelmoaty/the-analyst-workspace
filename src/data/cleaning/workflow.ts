@@ -6,6 +6,15 @@ import type { CleaningResult, CleaningSession, TableCandidate } from "./types";
 type PlannerResponse = { ok: true; plan: CleaningPlan } | { ok: false; code: string };
 export type CleaningPlanner = (evidence: Record<string, unknown>) => Promise<PlannerResponse>;
 
+function applyVerifiedKey(
+  base: CleaningResult, session: CleaningSession, context: string,
+  options: Parameters<typeof cleanTable>[2], proposedKey?: string,
+) {
+  const verified = base.columns.filter(column => column.type === "identifier" && hasVerifiedUniqueRule(context, column.name));
+  const key = verified.length === 1 ? verified[0] : verified.find(column => column.name === proposedKey);
+  return key ? cleanTable(session.workbook, base.candidate, { ...options, verifiedUniqueColumn: key.name }) : base;
+}
+
 function mergePlans(first: CleaningPlan, next: CleaningPlan): CleaningPlan {
   if (first.selectedTableId !== next.selectedTableId || first.headerRow !== next.headerRow) return next;
   const merge = <T>(a: T[], b: T[], key: (item: T) => string) => [...new Map([...a, ...b].map(item => [key(item), item])).values()];
@@ -29,6 +38,8 @@ function hasUsefulInvestigation(result: CleaningResult, plan: CleaningPlan, tool
     if (tool.tool === "conditional_missingness") return !suppliedConditions.has(`${tool.column}:${tool.conditionColumn}`) && unresolved.some(issue => issue.kind === "missing" && issue.column !== undefined && result.headers[issue.column] === tool.column);
     if (tool.tool === "duplicate_keys") return plan.uniqueness.verified && unresolved.some(issue => issue.kind === "duplicate");
     if (tool.tool === "cross_column_relationship") return (plan.consistencyChecks ?? []).length > 0 && unresolved.some(issue => issue.kind === "invalid");
+    if (tool.tool === "subgroup_profile") return unresolved.some(issue => result.headers[issue.column ?? -1] === tool.column &&
+      ["missing", "ambiguous", "anomaly"].includes(issue.kind));
     return false;
   });
 }
@@ -38,14 +49,15 @@ export async function runCleaningAgent(
   context: string,
   planner: CleaningPlanner,
   selected?: TableCandidate,
-  onStage?: (stage: "detecting" | "repairing" | "verifying") => void,
+  onStage?: (stage: "detecting" | "repairing" | "verifying") => void | Promise<void>,
   onPlanAccepted?: (evidence: Record<string, unknown>, plan: CleaningPlan) => void,
 ): Promise<{ result: CleaningResult; planningCalls: number; failureCode?: string }> {
   const initial = selected ?? session.candidates[0];
   if (!initial) throw new Error("NO_TABULAR_DATA");
   const options = { verifiedTotalRule: hasVerifiedTotalRule(context) };
-  onStage?.("detecting");
-  const fallback = cleanTable(session.workbook, initial, options);
+  await onStage?.("detecting");
+  const profiled = cleanTable(session.workbook, initial, options);
+  const fallback = applyVerifiedKey(profiled, session, context, options);
   const initialEvidence = buildCleaningEvidence(session, fallback, context);
   let current = prepareRecordReview(fallback);
   let currentCandidate = initial;
@@ -79,11 +91,13 @@ export async function runCleaningAgent(
           uniqueness: { column: "", verified: false, reason: "" },
         };
       }
-      const uniqueColumn = plan.uniqueness.verified && hasVerifiedUniqueRule(context, plan.uniqueness.column) ? plan.uniqueness.column : undefined;
-      onStage?.("repairing");
-      const base = cleanTable(session.workbook, candidate, { ...options, ...(uniqueColumn ? { verifiedUniqueColumn: uniqueColumn } : {}) });
+      await onStage?.("repairing");
+      const base = selectionChanged || candidate.id !== initial.id || candidate.headerRow !== initial.headerRow
+        ? applyVerifiedKey(cleanTable(session.workbook, candidate, options), session, context, options,
+          plan.uniqueness.verified ? plan.uniqueness.column : undefined)
+        : applyVerifiedKey(profiled, session, context, options, plan.uniqueness.verified ? plan.uniqueness.column : undefined);
       const applied = prepareRecordReview(applyCleaningPlan(base, plan, session).result);
-      onStage?.("verifying");
+      await onStage?.("verifying");
       const verification = verifyCleaning(session, applied);
       if (!verification.ok) throw new Error("VERIFICATION_FAILED");
       current = applied; currentPlan = plan;

@@ -154,7 +154,8 @@ function GroupDetails({ items, result, sourceRows, proposed, disabled, onDecisio
     <div className="border-t border-border">
       {proposed || items.length > 1 && items.some(item => !item.kept) ? <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:px-6">
         {methodKey ? <strong className="text-amber-900">{t(methodKey)}</strong> : null}
-        {stats ? <span className="text-sm">{t("cleaner.sample")} {stats.sample.toLocaleString(locale)}{stats.median !== undefined ? <> · {t("cleaner.median")} {formatValue(stats.median, locale)} · {t("cleaner.mean")} {formatValue(stats.mean, locale)} · {t("cleaner.mode")} {formatValue(stats.mode, locale)}</> : null}</span> : null}
+        {first.groupBy ? <span className="text-sm">{t("cleaner.estimateBy")} <bdi>{first.groupBy}</bdi></span> : null}
+        {stats && !first.groupBy ? <span className="text-sm">{t("cleaner.sample")} {stats.sample.toLocaleString(locale)}{stats.median !== undefined ? <> · {t("cleaner.median")} {formatValue(stats.median, locale)} · {t("cleaner.mean")} {formatValue(stats.mean, locale)} · {t("cleaner.mode")} {formatValue(stats.mode, locale)}</> : null}</span> : null}
         {methodKey ? <p className="w-full text-sm">{t(method === "median" ? "cleaner.medianReason" : method === "mean" ? "cleaner.meanReason" : method === "mode" ? "cleaner.modeReason" : "cleaner.estimateNote")}</p> : null}
         {proposed ? <div className="flex w-full flex-wrap gap-2 pt-1">
           <Button disabled={disabled || !activeIds.length} onClick={() => onBulk(activeIds, "approve")}>{t(items.length === 1 ? "cleaner.approve" : "cleaner.applyGroup")}</Button>
@@ -186,7 +187,12 @@ function GroupDetails({ items, result, sourceRows, proposed, disabled, onDecisio
                 </span>)}
                 {item.missingColumns ? <span className="block text-muted-foreground">{item.missingColumns.length} / {result.headers.length} {t("cleaner.emptyFields")}</span> : null}
               </> : formatValue(item.value, locale)}{item.kept ? <span className="block text-muted-foreground">{t("cleaner.kept")}</span> : null}</td>
-              {proposed ? <td dir="auto" className="font-semibold text-amber-900">{item.operation === "exclude" ? t("cleaner.exclude") : formatValue(item.proposed, locale)}</td> : null}
+              {proposed ? <td dir="auto" className="font-semibold text-amber-900">
+                {item.operation === "exclude" ? t("cleaner.exclude") : formatValue(item.proposed, locale)}
+                {item.groupBy && item.evidence ? <span className="block text-xs font-normal text-muted-foreground">
+                  <bdi>{formatValue(row?.values[result.headers.indexOf(item.groupBy)], locale)}</bdi> · {t("cleaner.sample")} {item.evidence.sample}
+                </span> : null}
+              </td> : null}
               <td>
                 {editing === item.id ? <form className="flex flex-wrap gap-2" onSubmit={event => {
                   event.preventDefault(); onDecision(item.id, "value", typed);

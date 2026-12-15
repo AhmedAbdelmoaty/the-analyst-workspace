@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { digits, parseSafeDate, parseSafeNumber } from "./engine";
 import { inspectCleaningTools } from "./tools";
+import { observedRelation, refreshConsistency } from "./consistency";
 import { conditionalGroups, conditionKey, numericDistribution, rankConditionalEvidence, safeCategoryValue, sensitiveField } from "./evidence";
 import type { CleaningResult, CleaningSession, QualityIssue, TableCandidate } from "./types";
 
@@ -12,12 +13,12 @@ export const cleaningPlanSchema = z.object({
   tableReason: z.string().max(240),
   columnMeanings: z.array(z.object({ column: z.string().max(120), meaning: z.string().max(120) })).max(50),
   categoryMappings: z.array(z.object({ column: z.string().max(120), from: z.string().max(100), to: z.string().max(100), reason: z.string().max(240), risk: z.enum(["low", "review"]) })).max(30),
-  missingTreatments: z.array(z.object({ column: z.string().max(120), method: z.enum(["preserve", "mean", "median", "mode", "fill_down", "fill_up", "constant"]), constant: z.string().max(100), reason: z.string().max(240) })).max(25),
+  missingTreatments: z.array(z.object({ column: z.string().max(120), method: z.enum(["preserve", "mean", "median", "mode", "fill_down", "fill_up", "constant"]), constant: z.string().max(100), reason: z.string().max(240), groupBy: z.string().max(120).optional() })).max(25),
   uniqueness: z.object({ column: z.string().max(120), verified: z.boolean(), reason: z.string().max(240) }),
   validationRules: z.array(z.string().max(240)).max(10).optional(),
   clarifications: z.array(z.string().max(240)).max(5).optional(),
   investigations: z.array(z.object({
-    tool: z.enum(["column_profile", "conditional_missingness", "category_similarity", "duplicate_keys", "date_number_patterns", "cross_column_relationship"]),
+    tool: z.enum(["column_profile", "conditional_missingness", "category_similarity", "duplicate_keys", "date_number_patterns", "cross_column_relationship", "subgroup_profile"]),
     column: z.string().max(120), conditionColumn: z.string().max(120),
   }).strict()).max(6).optional(),
   missingRules: z.array(z.object({
@@ -50,9 +51,9 @@ export const cleaningPlanJsonSchema = {
     domain: { type: "string" }, recordGrain: { type: "string" }, selectedTableId: { type: "string" }, headerRow: { type: ["integer", "null"] }, tableReason: { type: "string" },
     columnMeanings: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, meaning: { type: "string" } }, required: ["column", "meaning"] } },
     categoryMappings: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, from: { type: "string" }, to: { type: "string" }, reason: { type: "string" }, risk: { type: "string", enum: ["low", "review"] } }, required: ["column", "from", "to", "reason", "risk"] } },
-    missingTreatments: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, method: { type: "string", enum: ["preserve", "mean", "median", "mode", "fill_down", "fill_up", "constant"] }, constant: { type: "string" }, reason: { type: "string" } }, required: ["column", "method", "constant", "reason"] } },
+    missingTreatments: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, method: { type: "string", enum: ["preserve", "mean", "median", "mode", "fill_down", "fill_up", "constant"] }, constant: { type: "string" }, reason: { type: "string" }, groupBy: { type: "string" } }, required: ["column", "method", "constant", "reason", "groupBy"] } },
     uniqueness: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, verified: { type: "boolean" }, reason: { type: "string" } }, required: ["column", "verified", "reason"] },
-    investigations: { type: "array", items: { type: "object", additionalProperties: false, properties: { tool: { type: "string", enum: ["column_profile", "conditional_missingness", "category_similarity", "duplicate_keys", "date_number_patterns", "cross_column_relationship"] }, column: { type: "string" }, conditionColumn: { type: "string" } }, required: ["tool", "column", "conditionColumn"] } },
+    investigations: { type: "array", items: { type: "object", additionalProperties: false, properties: { tool: { type: "string", enum: ["column_profile", "conditional_missingness", "category_similarity", "duplicate_keys", "date_number_patterns", "cross_column_relationship", "subgroup_profile"] }, column: { type: "string" }, conditionColumn: { type: "string" } }, required: ["tool", "column", "conditionColumn"] } },
     missingRules: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, kind: { type: "string", enum: ["expected_when", "optional", "required"] }, conditionColumn: { type: "string" }, conditionValue: { type: "string" } }, required: ["column", "kind", "conditionColumn", "conditionValue"] } },
     consistencyChecks: { type: "array", items: { type: "object", additionalProperties: false, properties: { leftColumn: { type: "string" }, rightColumn: { type: "string" }, relation: { type: "string", enum: ["on_or_after", "less_or_equal", "equal"] } }, required: ["leftColumn", "rightColumn", "relation"] } },
     formatDecisions: { type: "array", items: { type: "object", additionalProperties: false, properties: { column: { type: "string" }, kind: { type: "string", enum: ["date_order", "number_separator"] }, interpretation: { type: "string", enum: ["dmy", "mdy", "grouping", "decimal"] }, risk: { type: "string", enum: ["low", "review"] }, reason: { type: "string" } }, required: ["column", "kind", "interpretation", "risk", "reason"] } },
@@ -207,20 +208,41 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     const kind = result.columns[column]!.type;
     const factualField = /date|time|amount|price|total|revenue|cost|freight|salary|status|state|city|location|warehouse|تاريخ|وقت|سعر|تكلفة|إجمالي|راتب|حالة|مدينة|موقع|مخزن/i;
     if (["identifier", "date", "boolean", "mixed"].includes(kind) || factualField.test(treatment.column) || sensitiveField.test(treatment.column)) continue;
-    const values = result.rows.map(r => r.values[column]).filter((v): v is Exclude<typeof v, null | undefined> => v !== null && v !== undefined && v !== "");
-    const numeric = values.filter((v): v is number => typeof v === "number").sort((a,b)=>a-b);
-    const sorted = [...values].sort((a,b) => String(a).localeCompare(String(b)));
-    const frequency = new Map<string, number>();
-    values.forEach(v => frequency.set(String(v), (frequency.get(String(v)) ?? 0)+1));
-    const modes = [...frequency].sort((a,b)=>b[1]-a[1]);
-    const stats = numericDistribution(numeric);
+    const groupIndex = treatment.groupBy ? result.headers.indexOf(treatment.groupBy) : -1;
+    if (treatment.groupBy && (groupIndex < 0 || groupIndex === column || !["mean", "median", "mode"].includes(treatment.method) ||
+      !["category", "boolean"].includes(result.columns[groupIndex]!.type) || sensitiveField.test(treatment.groupBy))) continue;
+    const observations = new Map<string, NonNullable<QualityIssue["value"]>[]>();
+    for (const row of result.rows) {
+      const value = row.values[column];
+      const key = groupIndex < 0 ? "" : conditionKey(row.values[groupIndex]);
+      if (value == null || value === "" || groupIndex >= 0 && !key) continue;
+      const values = observations.get(key) ?? [];
+      values.push(value);
+      observations.set(key, values);
+    }
+    const profiles = new Map([...observations].map(([key, values]) => {
+      const stats = numericDistribution(values);
+      const frequencies = new Map<string, { value: typeof values[number]; count: number }>();
+      for (const value of values) {
+        const label = JSON.stringify(value);
+        const item = frequencies.get(label) ?? { value, count: 0 };
+        item.count++;
+        frequencies.set(label, item);
+      }
+      const [first, second] = [...frequencies.values()].sort((a,b) => b.count - a.count);
+      const mode = first && first.count > (second?.count ?? 1) ? first.value : undefined;
+      return [key, { values, stats, mode }] as const;
+    }));
     result.issues.filter(i => i.kind === "missing" && i.column === column && i.policy !== "automatic").forEach(i => {
       if ((missingPerRow.get(i.source.row) ?? 0) >= Math.max(2, Math.ceil(result.columns.length * .65))) return;
-      if (values.length < 3) return;
       const rowIndex = result.rows.findIndex(r => r.sourceRow === i.source.row);
-      if (treatment.method === "mean" && kind === "number" && numeric.length >= 3) i.proposed = numeric.reduce((a,b)=>a+b,0)/numeric.length;
-      if (treatment.method === "median" && kind === "number" && numeric.length >= 3) i.proposed = numeric.length % 2 ? numeric[(numeric.length-1)/2]! : (numeric[numeric.length/2-1]! + numeric[numeric.length/2]!)/2;
-      if (treatment.method === "mode" && kind !== "date" && modes.length && (modes.length === 1 || modes[0]![1] > modes[1]![1])) i.proposed = sorted.find(v => String(v) === modes[0]![0]) ?? null;
+      const key = groupIndex < 0 ? "" : conditionKey(result.rows[rowIndex]?.values[groupIndex]);
+      const profile = profiles.get(key);
+      if (!profile || profile.values.length < (groupIndex < 0 ? 3 : 5)) return;
+      const { values, stats, mode } = profile;
+      if (treatment.method === "mean" && kind === "number" && stats && stats.count >= 3) i.proposed = stats.mean;
+      if (treatment.method === "median" && kind === "number" && stats && stats.count >= 3) i.proposed = stats.median;
+      if (treatment.method === "mode" && mode !== undefined) i.proposed = mode;
       if (["fill_down", "fill_up"].includes(treatment.method) && kind === "category") {
         const before = result.rows[rowIndex - 1]?.values[column], after = result.rows[rowIndex + 1]?.values[column];
         if (typeof before === "string" && before.trim() && before === after) i.proposed = before;
@@ -229,11 +251,12 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
         const existingUnknown = values.find(value => typeof value === "string" && /^(unknown|غير معروف|غير محدد)$/i.test(value.trim()));
         if (existingUnknown !== undefined && existingUnknown === treatment.constant.trim()) i.proposed = existingUnknown;
       }
-      if (kind === "number" && numeric.length >= 3 && numeric.every(Number.isInteger) && typeof i.proposed === "number" && !Number.isInteger(i.proposed)) delete i.proposed;
+      if (kind === "number" && stats?.integers && typeof i.proposed === "number" && !Number.isInteger(i.proposed)) delete i.proposed;
       if (i.proposed === undefined || i.proposed === null) return;
-      i.policy = "review"; i.message = "cleaner.issueMissingReview"; i.group = `missing:${column}`;
+      i.policy = "review"; i.message = "cleaner.issueMissingReview"; i.group = `missing:${column}:${groupIndex}`;
       i.suggestedMethod = `approved_${treatment.method}`;
       i.reason = treatment.reason;
+      if (groupIndex >= 0) i.groupBy = result.headers[groupIndex]!;
       if (stats) i.evidence = { sample: stats.count, mean: stats.mean, median: stats.median, mode: stats.mode, q1: stats.q1, q3: stats.q3 };
       else i.evidence = { sample: values.length };
     });
@@ -276,34 +299,14 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       result.changes.push({ source: issue.source, before: issue.value ?? null, after: parsed, method: "ai_supported_format", basis: "observed", issueId: issue.id });
     });
   }
-  for (const check of plan.consistencyChecks ?? []) {
-    const left = result.headers.indexOf(check.leftColumn), right = result.headers.indexOf(check.rightColumn);
-    const supported = check.relation === "on_or_after"
-      ? result.columns[left]!.type === "date" && result.columns[right]!.type === "date"
-      : check.relation === "less_or_equal"
-        ? result.columns[left]!.type === "number" && result.columns[right]!.type === "number"
-        : result.columns[left]!.type === result.columns[right]!.type && !["identifier", "text", "mixed"].includes(result.columns[left]!.type);
-    if (!supported || left === right) continue;
-    const observed = result.rows.filter(row => {
-      const a = row.values[left], b = row.values[right];
-      if (result.columns[left]!.type === "date") return a instanceof Date && b instanceof Date;
-      if (["number", "percentage"].includes(result.columns[left]!.type)) return typeof a === "number" && typeof b === "number";
-      return a != null && b != null && a !== "" && b !== "";
-    });
-    if (observed.length < 5) continue;
-    const valid = (row: typeof result.rows[number]) => {
-      const a = row.values[left], b = row.values[right];
-      if (check.relation === "on_or_after") return a instanceof Date && b instanceof Date && a.getTime() >= b.getTime();
-      if (check.relation === "less_or_equal") return typeof a === "number" && typeof b === "number" && a <= b;
-      return a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+  result.constraints = (plan.consistencyChecks ?? []).flatMap(check => {
+    const constraint = {
+      left: result.headers.indexOf(check.leftColumn),
+      right: result.headers.indexOf(check.rightColumn),
+      relation: check.relation,
     };
-    if (observed.filter(valid).length / observed.length < 0.9) continue;
-    observed.filter(row => !valid(row) && !result.issues.some(item => item.source.row === row.sourceRow && item.column === left && item.kind === "invalid")).forEach(row => result.issues.push({
-      id: `consistency:${check.relation}:${left}:${right}:${row.sourceRow}`,
-      kind: "invalid", policy: "review", message: "cleaner.issueConsistency",
-      source: { sheet: result.candidate.sheet, row: row.sourceRow, column: result.columns[left]!.sourceColumn },
-      column: left, value: row.values[left] ?? null, group: `consistency:${left}:${right}`,
-    }));
-  }
-  return { result, plan };
+    const observed = observedRelation(result, constraint);
+    return observed.length >= 5 && observed.filter(item => item.valid).length / observed.length >= .9 ? [constraint] : [];
+  });
+  return { result: refreshConsistency(result), plan };
 }
