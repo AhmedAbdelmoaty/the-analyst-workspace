@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { parseSafeDate, parseSafeNumber } from "./engine";
+import { digits, parseSafeDate, parseSafeNumber } from "./engine";
+import { inspectCleaningTools } from "./tools";
+import { conditionalGroups, conditionKey, numericDistribution, rankConditionalEvidence, safeCategoryValue, sensitiveField } from "./evidence";
 import type { CleaningResult, CleaningSession, QualityIssue, TableCandidate } from "./types";
 
 export const cleaningPlanSchema = z.object({
@@ -70,7 +72,7 @@ export function distance(a: string, b: string): number {
 }
 function interpretSeparator(value: unknown, interpretation: "grouping" | "decimal"): number | null {
   if (typeof value !== "string") return null;
-  const normalized = value.trim().replace(/[٠-٩۰-۹]/g, digit => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit) >= 0 ? "٠١٢٣٤٥٦٧٨٩".indexOf(digit) : "۰۱۲۳۴۵۶۷۸۹".indexOf(digit)));
+  const normalized = digits(value.trim());
   const match = normalized.match(/^([+-]?\d+)([,.])(\d{3})$/);
   if (!match) return null;
   const parsed = Number(interpretation === "grouping" ? `${match[1]}${match[3]}` : `${match[1]}.${match[3]}`);
@@ -78,7 +80,6 @@ function interpretSeparator(value: unknown, interpretation: "grouping" | "decima
 }
 const sensitiveCategory = /name|person|employee|customer|client|patient|company|product|address|email|phone|mobile|id|code|sku|اسم|موظف|عميل|مريض|شركة|منتج|عنوان|هاتف|رقم|كود/i;
 const safeCategory = (name: string) => !sensitiveCategory.test(name);
-const safeValue = (value: string) => value.length <= 60 && !/@|https?:\/\/|(?:\+?\d[\d\s().-]{8,}\d)/i.test(value);
 
 export function buildCleaningEvidence(session: CleaningSession, result: CleaningResult, context: string) {
   const sensitive = /salary|wage|income|compensation|medical|health|diagnos|patient|customer|employee|person|email|phone|address|راتب|أجر|دخل|صحة|مريض|عميل|موظف|هاتف|عنوان/i;
@@ -89,35 +90,42 @@ export function buildCleaningEvidence(session: CleaningSession, result: Cleaning
   }));
   const columns = result.columns.map(c => ({
     name: c.name, type: c.type, semantic: c.semantic, missing: c.missing, distinct: c.distinct, ambiguous: c.ambiguous,
-    leadingZero: c.leadingZero, patterns: c.patterns, ...(!sensitive.test(c.name) ? { numeric: c.numeric } : {}),
-    frequencies: c.type === "category" && safeCategory(c.name) && c.distinct <= 30 ? c.frequencies.filter(f => safeValue(f.value)).slice(0, 15) : [],
+    leadingZero: c.leadingZero, patterns: c.patterns, validCount: result.rows.length - c.missing,
+    numeric: ["number", "percentage"].includes(c.type) && !sensitive.test(c.name) && !sensitiveField.test(c.name)
+      ? numericDistribution(result.rows.map(row => row.values[result.headers.indexOf(c.name)]))
+      : undefined,
+    frequencies: c.type === "category" && !sensitiveField.test(c.name) && c.distinct <= 30 ? c.frequencies.filter(f => safeCategoryValue(f.value)).slice(0, 12) : [],
   }));
-  const similarityCandidates = result.columns.filter(c => c.type === "category" && safeCategory(c.name) && c.distinct <= 30).flatMap(c => {
+  const similarityCandidates = result.columns.filter(c => c.type === "category" && !sensitiveField.test(c.name) && c.distinct <= 30).flatMap(c => {
     const values = c.frequencies.slice(0, 20);
-    return values.flatMap((a, i) => safeValue(a.value) ? values.slice(i+1).filter(b => safeValue(b.value) && distance(a.value, b.value) <= 2 && a.value !== b.value).map(b => ({ column: c.name, first: a, second: b })) : []);
-  }).slice(0, 30);
+    return values.flatMap((a, i) => safeCategoryValue(a.value) ? values.slice(i+1).filter(b => safeCategoryValue(b.value) && distance(a.value, b.value) <= 2 && a.value !== b.value).map(b => ({ column: c.name, first: a, second: b })) : []);
+  }).sort((a,b) => b.first.count / b.second.count - a.first.count / a.second.count).slice(0, 20);
   const duplicate = result.issues.filter(x => x.kind === "duplicate").length;
-  const conditionalMissingness = result.columns.filter(c => c.missing > 0).slice(0, 12).flatMap(target => result.columns.filter(c => c.name !== target.name && c.type === "category" && safeCategory(c.name) && c.distinct <= 12).slice(0, 2).map(condition => {
-    const targetIndex = result.headers.indexOf(target.name), conditionIndex = result.headers.indexOf(condition.name);
-    const groups = new Map<string, { count: number; missing: number }>();
-    result.rows.forEach(row => { const key = String(row.values[conditionIndex] ?? ""); const entry = groups.get(key) ?? { count: 0, missing: 0 }; entry.count++; if (row.values[targetIndex] == null || String(row.values[targetIndex]).trim() === "") entry.missing++; groups.set(key, entry); });
-    return { column: target.name, conditionColumn: condition.name, groups: [...groups].filter(([value]) => safeValue(value)).sort((a,b) => b[1].count - a[1].count).slice(0, 8).map(([value, summary]) => ({ value, ...summary })) };
-  }));
+  const conditionalMissingness = rankConditionalEvidence(result).slice(0, 8);
+  const candidateKeys = inspectCleaningTools(result, result.columns.filter(c => c.type === "identifier")
+    .sort((a, b) => b.distinct - a.distinct).slice(0, 4)
+    .map(c => ({ tool: "duplicate_keys", column: c.name, conditionColumn: "" })));
   const safeContext = context.slice(0, 600).replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, "[redacted]").replace(/\+?\d[\d\s().-]{8,}\d/g, "[redacted]");
   const evidence = { context: safeContext, candidates, activeTableId: result.candidate.id,
     rowCount: result.rows.length, columns, similarityCandidates,
     missingPatterns: result.columns.filter(c => c.missing).map(c => ({ column: c.name, count: c.missing })),
-    duplicateRowsOrKeys: duplicate, excludedRows: result.exclusions.length, unusualValues: result.issues.filter(item => item.kind === "anomaly").length, conditionalMissingness,
+    duplicateRowsOrKeys: duplicate, candidateKeys, excludedRows: result.exclusions.length, unusualValues: result.issues.filter(item => item.kind === "anomaly").length, conditionalMissingness,
     verifiedRelationships: result.changes.filter(x => x.method === "verified_quantity_times_unit_price").length ? ["quantity × unit price = total, checked on at least five complete rows"] : [],
     ambiguousDatesOrNumbers: result.issues.filter(x => x.kind === "ambiguous").length,
   };
-  if (JSON.stringify(evidence).length <= 18_000) return evidence;
-  return { ...evidence,
-    candidates: candidates.slice(0, 4).map(candidate => ({ ...candidate, headers: candidate.headers.slice(0, 20) })),
-    columns: columns.map(column => ({ ...column, frequencies: column.frequencies.slice(0, 5) })),
-    similarityCandidates: similarityCandidates.slice(0, 10),
-    conditionalMissingness: conditionalMissingness.slice(0, 6).map(item => ({ ...item, groups: item.groups.slice(0, 5) })),
+  if (new TextEncoder().encode(JSON.stringify(evidence)).length <= 15_000) return evidence;
+  const compact = {
+    ...evidence,
+    candidates: candidates.slice(0, 4),
+    columns: columns.map(({ name, type, semantic, missing, distinct, ambiguous, numeric }) => ({
+      name, type, semantic, missing, distinct, ambiguous, numeric,
+    })),
+    similarityCandidates: similarityCandidates.slice(0, 8),
+    conditionalMissingness: conditionalMissingness.slice(0, 5),
   };
+  for (const candidate of compact.candidates) candidate.headers = candidate.headers.slice(0, 12);
+  while (new TextEncoder().encode(JSON.stringify(compact)).length > 15_000 && compact.columns.length > 1) compact.columns.pop();
+  return compact;
 }
 
 function autoCategoryAllowed(result: CleaningResult, columnIndex: number, from: string, to: string): boolean {
@@ -137,7 +145,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
   if (plan.headerRow !== base.candidate.headerRow) throw new Error("INVALID_HEADER_REFERENCE");
   if (plan.columnMeanings.some(x => !base.headers.includes(x.column))) throw new Error("INVALID_COLUMN_REFERENCE");
   if (plan.categoryMappings.some(x => !base.headers.includes(x.column)) || plan.missingTreatments.some(x => !base.headers.includes(x.column)) || (plan.missingRules ?? []).some(x => !base.headers.includes(x.column) || x.conditionColumn && !base.headers.includes(x.conditionColumn)) || (plan.consistencyChecks ?? []).some(x => !base.headers.includes(x.leftColumn) || !base.headers.includes(x.rightColumn)) || (plan.formatDecisions ?? []).some(x => !base.headers.includes(x.column))) throw new Error("INVALID_COLUMN_REFERENCE");
-  const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), columns: base.columns.map(c => ({ ...c })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], aiStatus: "applied" };
+  const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), columns: base.columns.map(c => ({ ...c })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], validBlanks: [], aiStatus: "applied" };
   for (const meaning of plan.columnMeanings) {
     const column = result.headers.indexOf(meaning.column);
     const profile = result.columns[column]!;
@@ -154,23 +162,26 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
     if (["expected_when", "optional"].includes(rule.kind) && rule.conditionColumn && rule.conditionValue) {
       const condition = result.headers.indexOf(rule.conditionColumn);
       if (condition >= 0 && ["category", "boolean"].includes(result.columns[condition]!.type)) {
-        const group = result.rows.filter(row => String(row.values[condition] ?? "") === rule.conditionValue);
-        const otherGroups = new Map<string, typeof group>();
-        result.rows.forEach(row => {
-          const value = String(row.values[condition] ?? "");
-          if (value !== rule.conditionValue) otherGroups.set(value, [...(otherGroups.get(value) ?? []), row]);
-        });
-        const missing = (rows: typeof group) => rows.filter(row => row.values[target] == null || String(row.values[target]).trim() === "").length;
-        const observedComparator = [...otherGroups.values()].some(rows => rows.length >= 5 && missing(rows) / rows.length <= 0.1);
-        if (group.length >= 2 && missing(group) / group.length >= 0.95 && observedComparator) matches = group;
+        const key = conditionKey(rule.conditionValue);
+        const groups = conditionalGroups(result, target, condition);
+        const group = groups.find(item => conditionKey(item.value) === key);
+        const observedComparator = groups.some(item => conditionKey(item.value) !== key && item.count >= 5 && item.missing / item.count <= 0.1);
+        if (group && group.count >= 2 && group.missing / group.count >= 0.95 && observedComparator)
+          matches = result.rows.filter(row => conditionKey(row.values[condition]) === key);
       }
     }
     const sources = new Set(matches.map(row => row.sourceRow));
-    if (import.meta.env.DEV) console.info("cleaner_missing_rule", rule.kind, target, rule.conditionColumn ? result.headers.indexOf(rule.conditionColumn) : -1, matches.length);
-    result.issues = result.issues.filter(item => !(item.kind === "missing" && item.column === target && sources.has(item.source.row)));
+    result.issues = result.issues.filter(item => {
+      const expected = item.kind === "missing" && item.policy !== "automatic" && item.column === target && sources.has(item.source.row);
+      if (expected) result.validBlanks!.push(item.source);
+      return !expected;
+    });
   }
   for (const mapping of plan.categoryMappings) {
     const column = result.headers.indexOf(mapping.column);
+    if (!safeCategory(mapping.column) || sensitiveField.test(mapping.column) || result.columns[column]?.type !== "category" ||
+      !safeCategoryValue(mapping.from) || !safeCategoryValue(mapping.to) || mapping.from === mapping.to ||
+      !base.rows.some(row => row.values[column] === mapping.to)) continue;
     const automatic = mapping.risk === "low" && autoCategoryAllowed(result, column, mapping.from, mapping.to);
     if (automatic) result.rows.forEach(row => {
       if (row.values[column] !== mapping.from) return;
@@ -186,36 +197,45 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       if (!result.issues.some(item => item.id === review.id)) result.issues.push(review);
     });
   }
+  const missingPerRow = new Map<number, number>();
+  for (const item of result.issues) {
+    if (item.kind === "missing" && item.policy !== "automatic") missingPerRow.set(item.source.row, (missingPerRow.get(item.source.row) ?? 0) + 1);
+  }
   for (const treatment of plan.missingTreatments) {
     if (treatment.method === "preserve") continue;
     const column = result.headers.indexOf(treatment.column);
     const kind = result.columns[column]!.type;
-    if (kind === "identifier") continue;
+    const factualField = /date|time|amount|price|total|revenue|cost|freight|salary|status|state|city|location|warehouse|تاريخ|وقت|سعر|تكلفة|إجمالي|راتب|حالة|مدينة|موقع|مخزن/i;
+    if (["identifier", "date", "boolean", "mixed"].includes(kind) || factualField.test(treatment.column) || sensitiveField.test(treatment.column)) continue;
     const values = result.rows.map(r => r.values[column]).filter((v): v is Exclude<typeof v, null | undefined> => v !== null && v !== undefined && v !== "");
     const numeric = values.filter((v): v is number => typeof v === "number").sort((a,b)=>a-b);
     const sorted = [...values].sort((a,b) => String(a).localeCompare(String(b)));
     const frequency = new Map<string, number>();
     values.forEach(v => frequency.set(String(v), (frequency.get(String(v)) ?? 0)+1));
     const modes = [...frequency].sort((a,b)=>b[1]-a[1]);
+    const stats = numericDistribution(numeric);
     result.issues.filter(i => i.kind === "missing" && i.column === column && i.policy !== "automatic").forEach(i => {
+      if ((missingPerRow.get(i.source.row) ?? 0) >= Math.max(2, Math.ceil(result.columns.length * .65))) return;
+      if (values.length < 3) return;
       const rowIndex = result.rows.findIndex(r => r.sourceRow === i.source.row);
       if (treatment.method === "mean" && kind === "number" && numeric.length >= 3) i.proposed = numeric.reduce((a,b)=>a+b,0)/numeric.length;
       if (treatment.method === "median" && kind === "number" && numeric.length >= 3) i.proposed = numeric.length % 2 ? numeric[(numeric.length-1)/2]! : (numeric[numeric.length/2-1]! + numeric[numeric.length/2]!)/2;
       if (treatment.method === "mode" && kind !== "date" && modes.length && (modes.length === 1 || modes[0]![1] > modes[1]![1])) i.proposed = sorted.find(v => String(v) === modes[0]![0]) ?? null;
-      if (treatment.method === "fill_down" && rowIndex > 0) { const value = result.rows[rowIndex-1]?.values[column]; if (value != null && value !== "") i.proposed = value; }
-      if (treatment.method === "fill_up" && rowIndex >= 0) { const value = result.rows[rowIndex+1]?.values[column]; if (value != null && value !== "") i.proposed = value; }
-      if (treatment.method === "constant" && treatment.constant.trim()) {
-        const parsed = kind === "number" || kind === "percentage" ? parseSafeNumber(treatment.constant) : null;
-        const date = kind === "date" ? parseSafeDate(treatment.constant) : null;
-        if (parsed?.value !== null && parsed?.value !== undefined && !parsed.ambiguous && !parsed.unit) i.proposed = parsed.value;
-        else if (date?.value && !date.ambiguous) i.proposed = date.value;
-        else if (["category", "text"].includes(kind)) i.proposed = treatment.constant.trim();
+      if (["fill_down", "fill_up"].includes(treatment.method) && kind === "category") {
+        const before = result.rows[rowIndex - 1]?.values[column], after = result.rows[rowIndex + 1]?.values[column];
+        if (typeof before === "string" && before.trim() && before === after) i.proposed = before;
+      }
+      if (treatment.method === "constant" && ["category", "text"].includes(kind)) {
+        const existingUnknown = values.find(value => typeof value === "string" && /^(unknown|غير معروف|غير محدد)$/i.test(value.trim()));
+        if (existingUnknown !== undefined && existingUnknown === treatment.constant.trim()) i.proposed = existingUnknown;
       }
       if (kind === "number" && numeric.length >= 3 && numeric.every(Number.isInteger) && typeof i.proposed === "number" && !Number.isInteger(i.proposed)) delete i.proposed;
       if (i.proposed === undefined || i.proposed === null) return;
       i.policy = "review"; i.message = "cleaner.issueMissingReview"; i.group = `missing:${column}`;
       i.suggestedMethod = `approved_${treatment.method}`;
       i.reason = treatment.reason;
+      if (stats) i.evidence = { sample: stats.count, mean: stats.mean, median: stats.median, mode: stats.mode, q1: stats.q1, q3: stats.q3 };
+      else i.evidence = { sample: values.length };
     });
   }
   const decidedFormats = new Set<string>();
@@ -264,7 +284,12 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
         ? result.columns[left]!.type === "number" && result.columns[right]!.type === "number"
         : result.columns[left]!.type === result.columns[right]!.type && !["identifier", "text", "mixed"].includes(result.columns[left]!.type);
     if (!supported || left === right) continue;
-    const observed = result.rows.filter(row => row.values[left] != null && row.values[right] != null);
+    const observed = result.rows.filter(row => {
+      const a = row.values[left], b = row.values[right];
+      if (result.columns[left]!.type === "date") return a instanceof Date && b instanceof Date;
+      if (["number", "percentage"].includes(result.columns[left]!.type)) return typeof a === "number" && typeof b === "number";
+      return a != null && b != null && a !== "" && b !== "";
+    });
     if (observed.length < 5) continue;
     const valid = (row: typeof result.rows[number]) => {
       const a = row.values[left], b = row.values[right];
@@ -273,7 +298,7 @@ export function applyCleaningPlan(base: CleaningResult, raw: unknown, session: C
       return a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
     };
     if (observed.filter(valid).length / observed.length < 0.9) continue;
-    observed.filter(row => !valid(row)).forEach(row => result.issues.push({
+    observed.filter(row => !valid(row) && !result.issues.some(item => item.source.row === row.sourceRow && item.column === left && item.kind === "invalid")).forEach(row => result.issues.push({
       id: `consistency:${check.relation}:${left}:${right}:${row.sourceRow}`,
       kind: "invalid", policy: "review", message: "cleaner.issueConsistency",
       source: { sheet: result.candidate.sheet, row: row.sourceRow, column: result.columns[left]!.sourceColumn },

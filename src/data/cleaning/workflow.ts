@@ -1,4 +1,4 @@
-import { cleanTable, hasVerifiedTotalRule, hasVerifiedUniqueRule } from "./engine";
+import { cleanTable, hasVerifiedTotalRule, hasVerifiedUniqueRule, prepareRecordReview } from "./engine";
 import { applyCleaningPlan, buildCleaningEvidence, resolvePlannedCandidate, type CleaningPlan } from "./plan";
 import { inspectCleaningTools, verifyCleaning } from "./tools";
 import type { CleaningResult, CleaningSession, TableCandidate } from "./types";
@@ -47,12 +47,14 @@ export async function runCleaningAgent(
   onStage?.("detecting");
   const fallback = cleanTable(session.workbook, initial, options);
   const initialEvidence = buildCleaningEvidence(session, fallback, context);
-  let current = fallback;
+  let current = prepareRecordReview(fallback);
+  let currentCandidate = initial;
   let currentPlan: CleaningPlan | undefined;
   let planningCalls = 0;
   const usedTools = new Set<string>();
   let evidence: Record<string, unknown> = initialEvidence;
   let failureCode: string | undefined;
+  let askedAboutExpectedBlanks = false;
 
   for (let round = 0; round < 3; round++) {
     planningCalls++;
@@ -65,12 +67,22 @@ export async function runCleaningAgent(
       failureCode = response.code; break;
     }
     try {
-      const plan = currentPlan ? mergePlans(currentPlan, response.plan) : response.plan;
+      let plan = currentPlan ? mergePlans(currentPlan, response.plan) : response.plan;
       const candidate = resolvePlannedCandidate(session, plan);
+      if (selected && (selected.id !== candidate.id || selected.headerRow !== candidate.headerRow)) throw new Error("USER_TABLE_SELECTION_REQUIRED");
+      const selectionChanged = candidate.id !== currentCandidate.id || candidate.headerRow !== currentCandidate.headerRow;
+      if (selectionChanged) {
+        if (round === 2) throw new Error("UNPROFILED_STRUCTURE");
+        plan = {
+          ...plan, columnMeanings: [], categoryMappings: [], missingTreatments: [], missingRules: [],
+          investigations: [], formatDecisions: [], consistencyChecks: [],
+          uniqueness: { column: "", verified: false, reason: "" },
+        };
+      }
       const uniqueColumn = plan.uniqueness.verified && hasVerifiedUniqueRule(context, plan.uniqueness.column) ? plan.uniqueness.column : undefined;
       onStage?.("repairing");
       const base = cleanTable(session.workbook, candidate, { ...options, ...(uniqueColumn ? { verifiedUniqueColumn: uniqueColumn } : {}) });
-      const applied = applyCleaningPlan(base, plan, session).result;
+      const applied = prepareRecordReview(applyCleaningPlan(base, plan, session).result);
       onStage?.("verifying");
       const verification = verifyCleaning(session, applied);
       if (!verification.ok) throw new Error("VERIFICATION_FAILED");
@@ -83,22 +95,35 @@ export async function runCleaningAgent(
         return true;
       });
       const toolResults = inspectCleaningTools(applied, pending);
-      const selectionChanged = candidate.id !== initial.id || candidate.headerRow !== initial.headerRow;
-      const useful = selectionChanged || toolResults.some(item => item.status === "ok") && hasUsefulInvestigation(applied, plan, pending, initialEvidence);
+      currentCandidate = candidate;
+      const focus = (selectionChanged ? [] : initialEvidence.conditionalMissingness).filter(item => {
+        const addressed = new Set((plan.missingRules ?? []).filter(rule =>
+          rule.column === item.column && rule.conditionColumn === item.conditionColumn).map(rule => rule.conditionValue.toLowerCase()));
+        return item.expectedBlankCandidates.some(value => !addressed.has(value.toLowerCase()));
+      }).slice(0, 2);
+      const needsBlankReview = !askedAboutExpectedBlanks && focus.length > 0 &&
+        focus.some(item => applied.issues.filter(issue => issue.kind === "missing" && issue.column === applied.headers.indexOf(item.column)).length >= 4);
+      if (needsBlankReview) askedAboutExpectedBlanks = true;
+      const useful = selectionChanged || needsBlankReview || toolResults.some(item => item.status === "ok") && hasUsefulInvestigation(applied, plan, pending, initialEvidence);
       if (!useful || round === 2) break;
       // A third call is useful only when a second, distinct investigation
       // can affect unresolved issues or rejected operations.
       if (round === 1 && verification.unresolved === 0) break;
+      const profiledEvidence = selectionChanged ? buildCleaningEvidence(session, applied, context) : initialEvidence;
       evidence = {
-        ...(selectionChanged ? buildCleaningEvidence(session, applied, context) : initialEvidence),
+        ...profiledEvidence,
         previousPlan: { selectedTableId: plan.selectedTableId, headerRow: plan.headerRow, columnMeanings: plan.columnMeanings, categoryMappings: plan.categoryMappings, missingRules: plan.missingRules, missingTreatments: plan.missingTreatments, consistencyChecks: plan.consistencyChecks, formatDecisions: plan.formatDecisions },
         toolResults,
         verification,
+        ...(needsBlankReview ? { reviewExpectedBlanks: focus } : {}),
       };
-      if (JSON.stringify(evidence).length > 19_000) {
-        evidence = { ...initialEvidence, toolResults: toolResults.slice(0, 3), verification };
+      if (new TextEncoder().encode(JSON.stringify(evidence)).length > 18_000) {
+        evidence = { ...profiledEvidence, toolResults: toolResults.slice(0, 2), verification,
+          ...(needsBlankReview ? { reviewExpectedBlanks: focus } : {}) };
       }
-    } catch {
+    } catch (error) {
+      if (import.meta.env?.DEV) console.info("cleaner_operation_rejected", round + 1,
+        error instanceof Error && /^[A-Z_]{3,50}$/.test(error.message) ? error.message : "PLAN_VALIDATION");
       if (round === 0) { evidence = { ...initialEvidence, priorFailure: "rejected_operation" }; continue; }
       failureCode = "plan_rejected"; break;
     }

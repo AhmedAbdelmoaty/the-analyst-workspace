@@ -151,7 +151,9 @@ describe("cleaning known-result fixtures", () => {
     expect(result.exclusions.filter(item => item.reason === "verified_duplicate_key_and_record")).toHaveLength(1);
     expect(result.rows.filter(row => row.values[0] === "002")).toHaveLength(2);
     expect(result.issues.find(item => item.id === "duplicate:3")?.policy).toBe("automatic");
-    expect(result.issues.find(item => item.id === "duplicate:5")?.policy).toBe("review");
+    const conflict = result.issues.find(item => item.id === "duplicate:5");
+    expect(conflict?.policy).toBe("unresolved");
+    expect(conflict?.operation).toBeUndefined();
   });
 
   it("supports an explicit duplicate exclusion with an undoable source record", () => {

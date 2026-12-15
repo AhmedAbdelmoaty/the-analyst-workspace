@@ -1,0 +1,26 @@
+Equipment inspection export,,,,,,,
+Asset Code,Facility Zone,Inspection State,Completed On,Calibration Score,Sample Count,Correction Offset,Check Method
+0001,North,Complete,2025-09-03,14,4,-٣,Optical
+0002,South,Complete,2025-09-04,18,6,0,Optical
+0003,North,Complete,2025-09-05,16,4,3,Optical
+0004,South,Complete,06-Sep-2025,20,6,-2,Optical
+0005,North,Complete,11/11/2025,18,4,0,Optical
+0006,South,Complete,2025-09-07,22,6,1,Optical
+0007,North,Complete,2025-09-08,16,4,2,Optcial
+0008,North Annex,Complete,2025-09-09,20,6,3,Optical
+0009,South,Complete,31/02/2025,24,5,99,Optical
+0010,North,Complete,,18,4,"1,250",optical
+0011,South,Complete,02/03/2025,,5,"2,500",Optical
+0012,North,Queued,,16,4,2,Ultrasonic
+0013,South,Queued,,20,6,3,Ultrasonic
+0014,North,Queued,,16,4,2,Ultrasonic
+0015,South,Queued,,20,6,3,Ultrasonic
+0016,North,Queued,,16,4,2,Ultrasonic
+0017,South,Queued,,20,6,3,Ultrasonic
+0018,North,Waived,,16,4,2,Ultrasonic
+0019,South,Waived,,20,6,3,Ultrasonic
+0020,North,Waived,,16,4,2,Ultrasonic
+0021,South,Waived,,20,6,3,Ultrasonic
+0002,South,Complete,2025-09-04,18,6,0,Optical
+0019,South,Waived,,22,6,3,Ultrasonic
+0022,,,,,,,

@@ -29,10 +29,10 @@ it("validates an AI plan and applies only well-supported category corrections", 
 });
 
 it("uses the average of two middle values for an even-sized median proposal", () => {
-  const workbook: DataWorkbook = { sheets: [{ name: "Values", rows: [["Record ID", "Amount"], ["a", 10], ["b", 20], ["c", 30], ["d", 40], ["e", null]] }] };
+  const workbook: DataWorkbook = { sheets: [{ name: "Values", rows: [["Record ID", "Calibration Score"], ["a", 10], ["b", 20], ["c", 30], ["d", 40], ["e", null]] }] };
   const candidates = findTables(workbook), base = cleanTable(workbook, candidates[0]!);
   const plan = { domain: "records", recordGrain: "record", selectedTableId: candidates[0]!.id, headerRow: candidates[0]!.headerRow, tableReason: "records",
-    columnMeanings: [], categoryMappings: [], missingTreatments: [{ column: "Amount", method: "median", constant: "", reason: "Optional estimate" }],
+    columnMeanings: [], categoryMappings: [], missingTreatments: [{ column: "Calibration Score", method: "median", constant: "", reason: "Optional estimate" }],
     uniqueness: { column: "Record ID", verified: false, reason: "unknown" }, validationRules: [], clarifications: [] };
   const { result } = applyCleaningPlan(base, plan, { workbook, candidates });
   expect(result.issues.find(i => i.id === "missing:6:1")?.proposed).toBe(25);

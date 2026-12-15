@@ -31,7 +31,7 @@ export interface ColumnProfile {
 }
 export interface QualityIssue {
   id: string;
-  kind: "missing" | "ambiguous" | "duplicate" | "category" | "subtotal" | "invalid" | "structure" | "anomaly";
+  kind: "missing" | "incomplete" | "ambiguous" | "duplicate" | "category" | "subtotal" | "invalid" | "structure" | "anomaly";
   policy: "automatic" | "review" | "unresolved";
   message: string;
   source: SourceRef;
@@ -42,6 +42,10 @@ export interface QualityIssue {
   suggestedMethod?: string;
   reason?: string;
   kept?: boolean;
+  operation?: "exclude";
+  relatedRow?: number;
+  missingColumns?: number[];
+  evidence?: { sample: number; mean?: number; median?: number; mode?: number | null; q1?: number; q3?: number };
 }
 export interface Change { source: SourceRef; before: CleaningValue; after: CleaningValue; method: string; basis: "observed" | "reconstructed" | "estimated"; issueId?: string }
 export interface CleanRow { sourceRow: number; values: CleaningValue[] }
@@ -54,5 +58,6 @@ export interface CleaningResult {
   changes: Change[];
   exclusions: { source: SourceRef; reason: string; values: CleaningValue[] }[];
   aiStatus: "not_requested" | "applied" | "unavailable";
+  validBlanks?: SourceRef[];
 }
 export interface CleaningSession { workbook: DataWorkbook; candidates: TableCandidate[] }

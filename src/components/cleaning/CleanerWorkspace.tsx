@@ -6,7 +6,7 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { validateDataFile } from "@/data/file-validation";
 import { DataParseError } from "@/data/sheet-validation";
 import { ingestFile } from "@/data/cleaning/ingest";
-import { applyManualDecision, cleanTable, hasVerifiedTotalRule, issueCounts } from "@/data/cleaning/engine";
+import { applyManualDecision, applyReviewGroup, cleanTable, hasVerifiedTotalRule, issueCounts, prepareRecordReview } from "@/data/cleaning/engine";
 import { cleanedFilename, exportCleanedXlsx } from "@/data/cleaning/export";
 import { runCleaningAgent } from "@/data/cleaning/workflow";
 import type { CleaningPlan } from "@/data/cleaning/plan";
@@ -20,13 +20,12 @@ import type { TranslationKey } from "@/i18n/translations";
 const stages = ["cleaner.checking", "cleaner.detecting", "cleaner.repairing", "cleaner.verifying", "cleaner.preparing"] as const;
 type Stage = (typeof stages)[number];
 const PRIVACY_KEY = "the-analyst.cleaning-privacy-v1";
-const POLICY_VERSION = "cleaner-v2:openai/gpt-oss-120b";
-const completedPlanCache = new Map<string, Map<string, CleaningPlan>>();
-async function cacheKeyFor(file: File, context: string, language: string): Promise<string | null> {
+const POLICY_VERSION = "cleaner-v3:openai/gpt-oss-120b:medium";
+async function cacheKeyFor(file: File, context: string, table: TableCandidate): Promise<string | null> {
   if (!crypto.subtle) return null;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
   const hash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-  return `${POLICY_VERSION}:${hash}:${language}:${context}`;
+  return JSON.stringify([POLICY_VERSION, hash, context, table.id, table.headerRow, table.firstDataRow, table.lastDataRow, table.columns]);
 }
 const yieldPaint = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 const issueMessage = (message: string, t: (key: TranslationKey) => string) => message.startsWith("cleaner.issue") ? t(message as TranslationKey) : message;
@@ -79,7 +78,7 @@ function ReviewGroup({ items, result, onDecision, onBulk }: { items: QualityIssu
   const { t, locale } = useLanguage();
   const [visible, setVisible] = useState(12);
   const first = items[0]!;
-  const compatible = items.length > 1 && items.every(item => item.proposed !== undefined && item.kind === first.kind && item.column === first.column && String(item.proposed) === String(first.proposed));
+  const compatible = items.length > 1 && items.every(item => !item.kept && (item.proposed !== undefined || item.operation === "exclude") && item.kind === first.kind && item.column === first.column);
   const targetRow = result.rows.find(row => row.sourceRow === first.source.row);
   const compared = first.kind === "duplicate" && targetRow ? result.rows.filter(row => first.column !== undefined ? row.values[first.column] === targetRow.values[first.column] : JSON.stringify(row.values) === JSON.stringify(targetRow.values)).slice(0, 6)
     : first.group === "incomplete_records" ? result.rows.filter(row => items.some(item => item.source.row === row.sourceRow)).slice(0, 6) : [];
@@ -100,7 +99,7 @@ function ReviewGroup({ items, result, onDecision, onBulk }: { items: QualityIssu
 }
 
 export function CleanerWorkspace() {
-  const { t, language, locale } = useLanguage();
+  const { t, locale } = useLanguage();
   const [file, setFile] = useState<File | null>(null);
   const [context, setContext] = useState("");
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
@@ -120,6 +119,8 @@ export function CleanerWorkspace() {
   const operationId = useRef(crypto.randomUUID());
   const acceptedPlans = useRef(new Map<string, CleaningPlan>());
   const externalCalls = useRef(0);
+  const completedPlanCache = useRef(new Map<string, Map<string, CleaningPlan>>()).current;
+  const selection = useRef<TableCandidate | undefined>(undefined);
   const completedKey = useRef<string | null>(null);
   const active = (id: number) => id === runId.current;
   useEffect(() => { try { setPrivacyAccepted(localStorage.getItem(PRIVACY_KEY) === "accepted"); } catch { /* session only */ } setPrivacyReady(true); }, []);
@@ -138,28 +139,30 @@ export function CleanerWorkspace() {
     setError(null); setResult(null); setChoosing(false);
     try {
       setStage("cleaner.checking"); await yieldPaint();
-      const cacheKey = await cacheKeyFor(file, context, language); if (!active(id)) return;
-      completedKey.current = cacheKey;
       const currentSession = existing ?? await ingestFile(file); if (!active(id)) return;
       setSession(currentSession);
       const top = selected ?? currentSession.candidates[0];
       if (!top) throw new Error("NO_TABULAR_DATA");
+      selection.current = selected;
+      const cacheKey = await cacheKeyFor(file, context, top); if (!active(id)) return;
+      completedKey.current = cacheKey;
       let cleaned: CleaningResult;
       if (skipAi) {
         setStage("cleaner.detecting"); await yieldPaint();
-        cleaned = { ...cleanTable(currentSession.workbook, top, { verifiedTotalRule: hasVerifiedTotalRule(context) }), aiStatus: "unavailable" };
+        cleaned = { ...prepareRecordReview(cleanTable(currentSession.workbook, top, { verifiedTotalRule: hasVerifiedTotalRule(context) })), aiStatus: "unavailable" };
       } else {
         const operation = await runCleaningAgent(currentSession, context,
           async evidence => {
-            const key = JSON.stringify({ language, evidence });
+            const key = JSON.stringify(evidence);
             const accepted = acceptedPlans.current.get(key) ?? (cacheKey ? completedPlanCache.get(cacheKey)?.get(key) : undefined);
             if (accepted) return { ok: true as const, plan: accepted };
+            if (!active(id) || externalCalls.current >= 3) return { ok: false as const, code: "AI_BUDGET_EXHAUSTED" };
             externalCalls.current++;
-            return planCleaning({ data: { language, evidence, operationId: currentOperationId } });
+            return planCleaning({ data: { language: "en", evidence, operationId: currentOperationId } });
           },
           selected,
           next => { if (active(id)) setStage(`cleaner.${next}` as Stage); },
-          (evidence, plan) => { if (active(id)) acceptedPlans.current.set(JSON.stringify({ language, evidence }), plan); });
+          (evidence, plan) => { if (active(id)) acceptedPlans.current.set(JSON.stringify(evidence), plan); });
         if (!active(id)) return;
         cleaned = operation.result;
         console.info("cleaner_agent_result", currentOperationId, operation.planningCalls, cleaned.aiStatus, issueCounts(cleaned), cleaned.rows.length, cleaned.changes.length);
@@ -183,7 +186,7 @@ export function CleanerWorkspace() {
     finally { if (active(id)) processing.current = false; }
   };
   const start = () => { if (file && privacyAccepted) void process(); };
-  const fresh = () => { if (!file) return; if (completedKey.current) completedPlanCache.delete(completedKey.current); acceptedPlans.current.clear(); externalCalls.current = 0; operationId.current = crypto.randomUUID(); void process(result?.candidate, session ?? undefined); };
+  const fresh = () => { if (!file) return; if (completedKey.current) completedPlanCache.delete(completedKey.current); acceptedPlans.current.clear(); externalCalls.current = 0; operationId.current = crypto.randomUUID(); void process(selection.current, session ?? undefined); };
   const approvePrivacy = () => { try { localStorage.setItem(PRIVACY_KEY, "accepted"); } catch { /* session only */ } setPrivacyAccepted(true); };
   const download = () => { if (!blob || !file) return; const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = cleanedFilename(file.name); link.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000); };
   const decide = async (id: string, kind: "approve" | "preserve" | "value" | "exclude", value?: string) => {
@@ -194,7 +197,7 @@ export function CleanerWorkspace() {
   const decideMany = async (ids: string[], decision: "approve" | "preserve") => {
     if (!result) return;
     try {
-      const next = ids.reduce((current, id) => applyManualDecision(current, id, decision), result);
+      const next = applyReviewGroup(result, ids, decision);
       const nextBlob = await exportCleanedXlsx(next);
       setHistory(h => [...h, result]); setResult(next); setBlob(nextBlob); setError(null);
     } catch { setError(t("cleaner.reviewError")); }
@@ -223,7 +226,7 @@ export function CleanerWorkspace() {
     {choosing && session && !stage ? <section className="space-y-4"><h1 className="text-xl font-semibold">{t("cleaner.chooseTable")}</h1><div className="space-y-2">{session.candidates.filter(c => c.score >= (session.candidates[0]?.score ?? Infinity) * 0.9).map(c => <label key={c.id} className="block cursor-pointer rounded-md border border-border bg-card p-3 text-sm"><span className="flex items-center gap-2"><input type="radio" name="candidate" checked={candidateId === c.id} onChange={() => setCandidateId(c.id)} className="accent-primary" /><strong dir="auto">{c.sheet}</strong><span className="text-muted-foreground">· {c.lastDataRow - c.firstDataRow + 1} {t("cleaner.rows")}</span></span><span className="mt-1 block truncate ps-6 text-xs text-muted-foreground" dir="auto">{c.preview[0]?.join(" · ")}</span></label>)}</div><Button onClick={() => { const chosen = session.candidates.find(c => c.id === candidateId); if (chosen) void process(chosen, session, true); }}>{t("cleaner.continue")}</Button></section> : null}
     {stage ? <section className="mx-auto max-w-xl rounded-xl border border-border/70 bg-card p-6 shadow-sm" aria-live="polite" role="status"><div className="mb-4 flex items-center gap-2"><FileSpreadsheet className="size-5 text-primary" /><h1 className="text-lg font-semibold">{t("cleaner.action")}</h1></div><div className="mb-4 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={t(stage)}><div className="h-full w-1/3 rounded-full bg-primary motion-safe:animate-pulse" /></div><ol className="space-y-2">{stages.map((step, i) => <li key={step} className={`flex items-center gap-2 text-sm ${stages.indexOf(stage) === i ? "font-semibold text-primary" : stages.indexOf(stage) > i ? "text-foreground" : "text-muted-foreground"}`}><span className="flex size-5 items-center justify-center rounded-full border border-current text-xs">{stages.indexOf(stage) > i ? "✓" : stages.indexOf(stage) === i ? <LoaderCircle className="size-3 motion-safe:animate-spin" /> : i + 1}</span>{t(step)}</li>)}</ol></section> : null}
     {result && session && file && !stage && view === "result" ? <section className="mx-auto max-w-[900px] space-y-4">
-      <div className="rounded-xl bg-primary/5 px-4 py-5 text-center"><CheckCircle2 className={`mx-auto size-8 ${result.aiStatus === "applied" ? "text-primary" : "text-muted-foreground"}`} /><h1 className="mt-2 text-xl font-semibold sm:text-2xl">{t(result.aiStatus === "applied" ? "cleaner.ready" : "cleaner.partial")}</h1><p className="mt-1 break-all text-sm text-muted-foreground" dir="auto">{cleanedFilename(file.name)}</p>{result.aiStatus !== "applied" && retryable ? <Button variant="link" size="sm" onClick={() => void process(result.candidate, session)}>{t("cleaner.retry")}</Button> : null}</div>
+      <div className="rounded-xl bg-primary/5 px-4 py-5 text-center"><CheckCircle2 className={`mx-auto size-8 ${result.aiStatus === "applied" ? "text-primary" : "text-muted-foreground"}`} /><h1 className="mt-2 text-xl font-semibold sm:text-2xl">{t(result.aiStatus === "applied" ? "cleaner.ready" : "cleaner.partial")}</h1><p className="mt-1 break-all text-sm text-muted-foreground" dir="auto">{cleanedFilename(file.name)}</p>{result.aiStatus !== "applied" && retryable ? <Button variant="link" size="sm" onClick={() => void process(selection.current, session)}>{t("cleaner.retry")}</Button> : null}</div>
       <div className="grid grid-cols-3 gap-2">{([["cleaner.detected", counts.found], ["cleaner.fixed", counts.fixed], ["cleaner.unresolved", counts.review]] as const).map(([key, count]) => <div key={key} className="rounded-md border border-border bg-card p-3 text-center"><div className="text-xl font-semibold tabular-nums">{count.toLocaleString(locale)}</div><div className="text-xs text-muted-foreground">{t(key)}</div></div>)}</div>
       <div className="text-center"><Button onClick={download} className="h-11 w-full sm:w-auto"><Download className="me-2 size-4" />{t("cleaner.download")}</Button><p className="mt-2 text-xs text-muted-foreground">{t("cleaner.scope")}</p></div>
       {repairSummary.length ? <div className="rounded-md border border-border bg-card p-3 text-sm"><h2 className="font-medium">{t("cleaner.repairSummary")}</h2><p className="mt-1 text-xs leading-6 text-muted-foreground">{repairSummary.map(([message, count]) => `${issueMessage(message, t)} (${count.toLocaleString(locale)})`).join(" · ")}</p>{repairExamples.length ? <details className="mt-2 border-t border-border pt-2"><summary className="cursor-pointer text-xs font-medium text-primary">{t("cleaner.examples")}</summary><div className="mt-2 space-y-1">{repairExamples.map((change, index) => <div key={`${change.source.row}:${change.source.column}:${index}`} className="flex flex-wrap gap-1 text-xs"><span className="text-muted-foreground">{t("cleaner.row")} {change.source.row} · {result.headers[result.columns.findIndex(column => column.sourceColumn === change.source.column)]}</span><span dir="auto" className="text-muted-foreground line-through">{displayValue(change.before, locale)}</span><span aria-hidden="true">→</span><strong dir="auto" className="text-primary">{displayValue(change.after, locale)}</strong></div>)}</div></details> : null}</div> : null}

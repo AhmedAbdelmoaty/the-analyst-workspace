@@ -10,9 +10,9 @@ const PRICE = /unit.?price|price.?per|سعر الوحدة|ثمن الوحدة/i;
 const DATE = /date|time|تاريخ|وقت/i;
 const PERCENT = /percent|percentage|rate|نسبة|معدل/i;
 const blank = (v: Cell | undefined) => v == null || (typeof v === "string" && v.trim() === "");
-const digits = (s: string) => s.replace(/[٠-٩۰-۹]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c) >= 0 ? "٠١٢٣٤٥٦٧٨٩".indexOf(c) : "۰۱۲۳۴۵۶۷۸۹".indexOf(c)));
+export const digits = (s: string) => s.replace(/[٠-٩۰-۹]/g, c => String("٠١٢٣٤٥٦٧٨٩".indexOf(c) >= 0 ? "٠١٢٣٤٥٦٧٨٩".indexOf(c) : "۰۱۲۳۴۵۶۷۸۹".indexOf(c)));
 const plain = (v: Cell | undefined) => v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? "");
-const sameCell = (a: Cell | undefined, b: Cell | undefined) => a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+export const sameCell = (a: Cell | undefined, b: Cell | undefined) => a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
 const reference = (sheet: string, row: number, column: number): SourceRef => ({ sheet, row, column });
 export function hasVerifiedTotalRule(context: string): boolean {
   return /(?:total|amount|revenue|الإجمالي|الاجمالي|المجموع)\s*(?:=|equals|يساوي)\s*(?:quantity|qty|الكمية)\s*(?:\*|×|x|times|multiplied by|ضرب|في)\s*(?:unit\s*price|price per unit|سعر الوحدة)/i.test(context);
@@ -25,13 +25,19 @@ export function hasVerifiedUniqueRule(context: string, column: string): boolean 
 export function parseSafeNumber(value: Cell | undefined): { value: number | null; ambiguous: boolean; unit: string | undefined; percentage?: boolean } {
   if (typeof value === "number") return { value: Number.isFinite(value) ? value : null, ambiguous: false, unit: undefined };
   if (typeof value !== "string" || !value.trim()) return { value: null, ambiguous: false, unit: undefined };
-  let s = digits(value.trim()).replace(/\u00a0/g, " ");
+  let s = digits(value.trim()).replace(/\u00a0/g, " ").replace(/^−/, "-");
   const percentage = /[%٪]$/.test(s);
   if (percentage) s = s.replace(/[%٪]$/, "").trim();
   const currency = s.match(/^(?:[$€£]|EGP|USD|EUR|جنيه|ر\.س)\s*/i) ?? s.match(/\s*(?:[$€£]|EGP|USD|EUR|جنيه|ر\.س)$/i);
   const unit = currency?.[0].trim();
   if (currency) s = s.replace(currency[0], "").trim();
-  s = s.replace(/\u066b/g, ".").replace(/\u066c/g, ",").replace(/\s/g, "");
+  if (/[٫٬]/.test(s)) {
+    if (!/^[-+]?(?:\d+|\d{1,3}(?:٬\d{3})+)(?:٫\d+)?$/.test(s)) return { value: null, ambiguous: true, unit, percentage };
+    const number = Number(s.replaceAll("٬", "").replace("٫", "."));
+    return { value: Number.isFinite(number) ? number : null, ambiguous: false, unit, percentage };
+  }
+  if (/\s/.test(s) && !/^[-+]?\d{1,3}(?:[ \u202f]\d{3})+(?:[.,]\d+)?$/.test(s)) return { value: null, ambiguous: true, unit, percentage };
+  s = s.replace(/\s/g, "");
   if (!/^[-+]?\d[\d.,]*$/.test(s)) return { value: null, ambiguous: false, unit, percentage };
   const commas = (s.match(/,/g) ?? []).length, dots = (s.match(/\./g) ?? []).length;
   if (commas && dots) {
@@ -73,6 +79,7 @@ export function parseSafeDate(value: Cell | undefined, preferredOrder?: "dmy" | 
     const local = s.match(/^([0-3]?\d)[-/]([0-3]?\d)[-/](\d{4})$/);
     if (!local) return { value: null, ambiguous: false };
     const a = +local[1]!, b = +local[2]!; year = +local[3]!;
+    if (!a || !b) return { value: null, ambiguous: false };
     if (a <= 12 && b <= 12 && a !== b && !preferredOrder) return { value: null, ambiguous: true };
     day = a > 12 || a === b || preferredOrder === "dmy" ? a : b;
     month = a > 12 || a === b || preferredOrder === "dmy" ? b : a;
@@ -220,27 +227,39 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
     }
   }
   // Exact duplicates are removed only with an established record key and no conflicting rows for that key.
-  const idIndex = columns.findIndex(c => c.type === "identifier" && ID.test(c.name) && c.missing === 0);
+  const explicitIndex = columns.findIndex(c => c.type === "identifier" && c.name === options.verifiedUniqueColumn);
+  const idIndex = explicitIndex >= 0 ? explicitIndex : columns.findIndex(c => c.type === "identifier" && ID.test(c.name) && c.missing === 0);
   if (idIndex >= 0 && rows.length >= 3) {
     const byKey = new Map<string, typeof rows>();
-    rows.forEach(r => { const key = plain(r.values[idIndex]); byKey.set(key, [...(byKey.get(key) ?? []), r]); });
+    rows.forEach(r => {
+      if (blank(r.values[idIndex])) return;
+      const key = JSON.stringify(r.values[idIndex]);
+      const group = byKey.get(key) ?? [];
+      group.push(r);
+      byKey.set(key, group);
+    });
     const repeated = [...byKey.values()].filter(group => group.length > 1);
     if (repeated.length && byKey.size / rows.length >= 0.7 && options.verifiedUniqueColumn === columns[idIndex]!.name) {
       const drop = new Set<number>();
       repeated.forEach(group => group.slice(1).forEach(r => {
         const exact = JSON.stringify(r.values) === JSON.stringify(group[0]!.values);
         if (exact) { drop.add(r.sourceRow); exclusions.push({ source: reference(sheet.name, r.sourceRow, 0), reason: "verified_duplicate_key_and_record", values: r.values }); }
-        issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", exact ? "automatic" : "review", exact ? "cleaner.issueDuplicateRemoved" : "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, 0), exact ? {} : { column: idIndex, value: r.values[idIndex] ?? null, group: `duplicate-key:${idIndex}:${plain(r.values[idIndex])}` }));
+        issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", exact ? "automatic" : "unresolved", exact ? "cleaner.issueDuplicateRemoved" : "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, 0), { relatedRow: group[0]!.sourceRow, ...(!exact && { column: idIndex, value: r.values[idIndex] ?? null, group: `duplicate-key:${idIndex}` }) }));
       }));
       rows.splice(0, rows.length, ...rows.filter(r => !drop.has(r.sourceRow)));
-    } else if (repeated.length) repeated.forEach(group => group.slice(1).forEach(r => issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, r.sourceRow, columns[idIndex]!.sourceColumn), { column: idIndex, value: r.values[idIndex] ?? null, group: `duplicate-key:${idIndex}:${plain(r.values[idIndex])}` }))));
+    } else if (explicitIndex >= 0) repeated.forEach(group => group.slice(1).forEach(r => {
+      if (JSON.stringify(r.values) === JSON.stringify(group[0]!.values)) return;
+      issues.push(issue(`duplicate:${r.sourceRow}`, "duplicate", "unresolved", "cleaner.issueDuplicateRetained",
+        reference(sheet.name, r.sourceRow, 0), { relatedRow: group[0]!.sourceRow, group: `duplicate-key:${idIndex}` }));
+    }));
   }
   const seenRecords = new Map<string, number>();
   for (const row of rows) {
     const key = JSON.stringify(row.values);
-    if (seenRecords.has(key) && !issues.some(x => x.id === `duplicate:${row.sourceRow}`))
-      issues.push(issue(`duplicate:${row.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, row.sourceRow, 0), { group: `duplicate-record:${seenRecords.get(key)}` }));
-    seenRecords.set(key, row.sourceRow);
+    const relatedRow = seenRecords.get(key);
+    if (relatedRow !== undefined && !issues.some(x => x.id === `duplicate:${row.sourceRow}`))
+      issues.push(issue(`duplicate:${row.sourceRow}`, "duplicate", "review", "cleaner.issueDuplicateRetained", reference(sheet.name, row.sourceRow, 0), { group: "exact_duplicates", relatedRow, operation: "exclude" }));
+    if (relatedRow === undefined) seenRecords.set(key, row.sourceRow);
   }
   // Reconstruct only an explicitly labelled total from a stable quantity × unit-price rule.
   const q = columns.findIndex(c => c.semantic === "quantity" && c.type === "number");
@@ -276,17 +295,33 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
   return { candidate, headers, columns, rows, issues, changes, exclusions, aiStatus: "not_requested" };
 }
 
-export function applyManualDecision(base: CleaningResult, issueId: string, decision: "approve" | "preserve" | "value" | "exclude", typedValue?: string): CleaningResult {
-  const target = base.issues.find(x => x.id === issueId);
+export type ReviewDecision = "approve" | "preserve" | "value" | "exclude";
+
+function copyForReview(base: CleaningResult): CleaningResult {
+  return { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], exclusions: [...base.exclusions] };
+}
+
+function applyDecision(result: CleaningResult, issueId: string, decision: ReviewDecision, typedValue?: string) {
+  const base = result;
+  const target = result.issues.find(x => x.id === issueId);
   if (!target || target.policy === "automatic") throw new Error("INVALID_REVIEW_DECISION");
-  const result: CleaningResult = { ...base, rows: base.rows.map(r => ({ ...r, values: [...r.values] })), issues: base.issues.map(i => ({ ...i })), changes: [...base.changes], exclusions: [...base.exclusions] };
-  const issueItem = result.issues.find(i => i.id === issueId)!;
+  const issueItem = target;
   if (decision === "preserve") { issueItem.policy = "unresolved"; issueItem.kept = true; return result; }
-  if (decision === "exclude") {
-    if (target.kind !== "duplicate") throw new Error("INVALID_EXCLUSION_DECISION");
+  if (decision === "exclude" || decision === "approve" && target.operation === "exclude") {
+    if (target.operation !== "exclude" || target.kept) throw new Error("INVALID_EXCLUSION_DECISION");
     const row = result.rows.find(item => item.sourceRow === target.source.row);
-    if (!row) throw new Error("ROW_NOT_FOUND");
-    result.exclusions.push({ source: reference(base.candidate.sheet, row.sourceRow, 0), reason: "user_approved_duplicate", values: [...row.values] });
+    if (!row || result.rows.length < 2) throw new Error("ROW_NOT_FOUND");
+    if (target.kind === "duplicate") {
+      const retained = result.rows.find(item => item.sourceRow === target.relatedRow);
+      if (!retained || !row.values.every((value, index) => sameCell(value, retained.values[index]))) throw new Error("DUPLICATE_NO_LONGER_MATCHES");
+    } else if (target.kind !== "incomplete" || !target.missingColumns?.every(index => blank(row.values[index]))) {
+      throw new Error("INVALID_EXCLUSION_DECISION");
+    }
+    result.exclusions.push({
+      source: reference(base.candidate.sheet, row.sourceRow, 0),
+      reason: target.kind === "duplicate" ? "user_approved_duplicate" : "user_approved_incomplete",
+      values: [...row.values],
+    });
     result.rows = result.rows.filter(item => item.sourceRow !== row.sourceRow);
     result.issues = result.issues.filter(item => item.source.row !== row.sourceRow || item.id === issueId);
     issueItem.policy = "automatic";
@@ -297,7 +332,7 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
   if (column === undefined) throw new Error("INVALID_REVIEW_COLUMN");
   let after: CleaningValue;
   if (decision === "approve") {
-    if (target.proposed === undefined) throw new Error("NO_SUPPORTED_SUGGESTION");
+    if (target.proposed === undefined || target.kept) throw new Error("NO_SUPPORTED_SUGGESTION");
     after = target.proposed;
     const columnType = base.columns[column]!.type;
     if (columnType === "identifier" && target.kind === "missing") throw new Error("IDENTIFIER_REQUIRES_VERIFIED_VALUE");
@@ -320,6 +355,7 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
   let changed = false;
   for (const row of targets) {
     const before = row.values[column];
+    if (decision === "approve" && !sameCell(before, target.value) && !(blank(before) && blank(target.value))) throw new Error("ORIGINAL_VALUE_CHANGED");
     if (sameCell(before, after)) continue;
     changed = true;
     result.changes.push({ source: { sheet: base.candidate.sheet, row: row.sourceRow, column: base.columns[column]!.sourceColumn }, before: before ?? null, after, method: target.suggestedMethod ?? "user_verified", basis: decision === "approve" && target.kind === "missing" ? "estimated" : "observed", issueId });
@@ -331,12 +367,78 @@ export function applyManualDecision(base: CleaningResult, issueId: string, decis
   return result;
 }
 
+export function prepareRecordReview(result: CleaningResult): CleaningResult {
+  const missingByRow = new Map<number, QualityIssue[]>();
+  for (const item of result.issues) {
+    if (item.kind !== "missing" || item.policy === "automatic") continue;
+    const items = missingByRow.get(item.source.row) ?? [];
+    items.push(item);
+    missingByRow.set(item.source.row, items);
+  }
+  const replaced = new Set<string>();
+  const recordIssues: QualityIssue[] = [];
+  for (const [row, items] of missingByRow) {
+    if (items.length < Math.max(2, Math.ceil(result.columns.length * .65))) continue;
+    items.forEach(item => replaced.add(item.id));
+    recordIssues.push(issue(`incomplete:${row}`, "incomplete", "review", "cleaner.incompleteRows",
+      reference(result.candidate.sheet, row, 0), {
+        group: "incomplete_records", operation: "exclude",
+        missingColumns: items.flatMap(item => item.column === undefined ? [] : [item.column]),
+      }));
+  }
+  return { ...result, issues: [...result.issues.filter(item => !replaced.has(item.id)), ...recordIssues] };
+}
+
+export function applyManualDecision(base: CleaningResult, issueId: string, decision: ReviewDecision, typedValue?: string): CleaningResult {
+  return applyDecision(copyForReview(base), issueId, decision, typedValue);
+}
+
+export function issueOutcome(item: QualityIssue): "fixed" | "proposed" | "unresolved" | "valid" {
+  if (item.kind === "anomaly") return "valid";
+  if (item.policy === "automatic") return "fixed";
+  return !item.kept && (item.proposed !== undefined || item.operation !== undefined) ? "proposed" : "unresolved";
+}
+
+function decisionGroupKey(item: QualityIssue) {
+  return JSON.stringify([issueOutcome(item), item.kind, item.column ?? null, item.group ?? item.message, item.suggestedMethod, item.operation]);
+}
+
+export function groupReviewIssues(result: CleaningResult, outcome: "proposed" | "unresolved") {
+  const groups = new Map<string, QualityIssue[]>();
+  for (const item of result.issues) {
+    if (issueOutcome(item) !== outcome) continue;
+    const key = decisionGroupKey(item);
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  return [...groups].map(([id, items]) => ({ id, items }));
+}
+
+export function applyReviewGroup(base: CleaningResult, ids: string[], decision: "approve" | "preserve"): CleaningResult {
+  const distinct = new Set(ids);
+  const items = base.issues.filter(item => distinct.has(item.id));
+  if (!items.length || items.length !== distinct.size || items.some(item => decisionGroupKey(item) !== decisionGroupKey(items[0]!) ||
+    issueOutcome(item) === "fixed" || issueOutcome(item) === "valid" || decision === "approve" && issueOutcome(item) !== "proposed")) {
+    throw new Error("INCOMPATIBLE_REVIEW_GROUP");
+  }
+  const next = copyForReview(base);
+  for (const item of items) applyDecision(next, item.id, decision);
+  return next;
+}
+
 export function issueCounts(result: CleaningResult): { found: number; fixed: number; review: number } {
+  const { found, fixed, proposed, unresolved } = outcomeCounts(result);
+  return { found, fixed, review: proposed + unresolved };
+}
+
+export function outcomeCounts(result: CleaningResult) {
   const groups = new Map<string, QualityIssue[]>();
   result.issues.filter(item => item.kind !== "anomaly").forEach(item => {
     const key = item.group === "incomplete_records" ? `incomplete:${item.source.sheet}:${item.source.row}` : item.id;
     groups.set(key, [...(groups.get(key) ?? []), item]);
   });
   const fixed = [...groups.values()].filter(items => items.every(item => item.policy === "automatic")).length;
-  return { found: groups.size, fixed, review: groups.size - fixed };
+  const proposed = [...groups.values()].filter(items => items.some(item => issueOutcome(item) === "proposed")).length;
+  return { found: groups.size, fixed, proposed, unresolved: groups.size - fixed - proposed };
 }
