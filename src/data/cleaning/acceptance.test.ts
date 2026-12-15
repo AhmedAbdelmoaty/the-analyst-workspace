@@ -134,6 +134,34 @@ it("uses a selected subgroup investigation to propose comparable estimates with 
   expect(verifyCleaning(input, approved).ok).toBe(true);
 });
 
+it("stops after supported estimates when another investigation cannot help the remaining row", async () => {
+  const input = fixture([
+    ["Asset Code", "Check Method", "Calibration Score", "Location"],
+    ...Array.from({ length: 5 }, (_, i) => [`A${i}`, "Optical", i + 10, "West"]),
+    ...Array.from({ length: 5 }, (_, i) => [`B${i}`, "Manual", i + 20, "East"]),
+    ["Ax", "Optical", null, "West"], ["Bx", "Manual", null, "East"], ["Cx", "Laser", null, "North"],
+  ]);
+  const run = await runCleaningAgent(input, "", async evidence => {
+    if (!evidence["toolResults"]) return { ok: true, plan: { ...input.plan, investigations: [
+      { tool: "subgroup_profile", column: "Calibration Score", conditionColumn: "Check Method" },
+    ] } };
+    return { ok: true, plan: {
+      ...input.plan,
+      missingTreatments: [{
+        column: "Calibration Score", groupBy: "Check Method", method: "median", constant: "", reason: "Comparable observations by method",
+      }],
+      investigations: [
+        { tool: "subgroup_profile", column: "Calibration Score", conditionColumn: "Location" },
+        { tool: "conditional_missingness", column: "Calibration Score", conditionColumn: "Location" },
+        { tool: "column_profile", column: "Calibration Score", conditionColumn: "" },
+      ],
+    } };
+  });
+  expect(run.planningCalls).toBe(2);
+  expect(run.result.aiStatus).toBe("applied");
+  expect(outcomeCounts(run.result)).toEqual({ found: 3, fixed: 0, proposed: 2, unresolved: 1 });
+});
+
 it("uses a specific user-confirmed unique key even when the model abstains", async () => {
   const input = fixture([["Ticket Code", "Reading"], ["001", 10], ["002", 20], ["003", 30],
     ["004", 40], ["005", 50], ["006", 60], ["001", 10], ["002", 25]]);

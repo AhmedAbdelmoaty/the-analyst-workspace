@@ -32,8 +32,8 @@ export function CleaningProgress({ stage, name }: { stage: Stage; name: string }
     </div>
     <div className="cleaner-progress my-5" role="progressbar" aria-label={t(stage)}><span /></div>
     <ol className="divide-y divide-border">
-      {stages.map((item, index) => <li key={item} aria-current={index === current ? "step" : undefined} className={`flex items-center gap-3 py-3 text-sm sm:text-base ${index === current ? "font-bold text-primary" : "text-muted-foreground"}`}>
-        <span className={`grid size-7 place-items-center rounded-full ${index < current ? "bg-emerald-50 text-emerald-800" : index === current ? "bg-primary/10" : "bg-muted"}`} aria-hidden>
+      {stages.map((item, index) => <li key={item} aria-current={index === current ? "step" : undefined} className={`cleaner-stage flex items-center gap-3 py-3 text-sm sm:text-base ${index === current ? "font-bold text-primary" : "text-muted-foreground"}`}>
+        <span className={`cleaner-stage-mark grid size-7 place-items-center rounded-full ${index < current ? "bg-emerald-50 text-emerald-800" : index === current ? "bg-primary/10" : "bg-muted"}`} aria-hidden>
           {index < current ? <Check className="size-4" /> : index === current ? <LoaderCircle className="size-4 motion-safe:animate-spin" /> : <span className="size-1.5 rounded-full bg-current opacity-35" />}
         </span>
         {t(item)}

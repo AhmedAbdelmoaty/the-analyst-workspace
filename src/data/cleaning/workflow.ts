@@ -1,4 +1,5 @@
-import { cleanTable, hasVerifiedTotalRule, hasVerifiedUniqueRule, prepareRecordReview } from "./engine";
+import { cleanTable, hasVerifiedTotalRule, hasVerifiedUniqueRule, issueOutcome, prepareRecordReview } from "./engine";
+import { conditionKey } from "./evidence";
 import { applyCleaningPlan, buildCleaningEvidence, resolvePlannedCandidate, type CleaningPlan } from "./plan";
 import { inspectCleaningTools, verifyCleaning } from "./tools";
 import type { CleaningResult, CleaningSession, TableCandidate } from "./types";
@@ -29,17 +30,35 @@ function mergePlans(first: CleaningPlan, next: CleaningPlan): CleaningPlan {
   };
 }
 
-function hasUsefulInvestigation(result: CleaningResult, plan: CleaningPlan, tools: NonNullable<CleaningPlan["investigations"]>, initialEvidence: Record<string, unknown>): boolean {
-  const unresolved = result.issues.filter(issue => issue.policy !== "automatic");
-  const suppliedConditions = new Set(((initialEvidence["conditionalMissingness"] ?? []) as { column: string; conditionColumn: string }[]).map(item => `${item.column}:${item.conditionColumn}`));
-  return tools.some(tool => {
-    const column = result.columns.find(item => item.name === tool.column);
-    if (!column) return false;
-    if (tool.tool === "conditional_missingness") return !suppliedConditions.has(`${tool.column}:${tool.conditionColumn}`) && unresolved.some(issue => issue.kind === "missing" && issue.column !== undefined && result.headers[issue.column] === tool.column);
-    if (tool.tool === "duplicate_keys") return plan.uniqueness.verified && unresolved.some(issue => issue.kind === "duplicate");
-    if (tool.tool === "cross_column_relationship") return (plan.consistencyChecks ?? []).length > 0 && unresolved.some(issue => issue.kind === "invalid");
-    if (tool.tool === "subgroup_profile") return unresolved.some(issue => result.headers[issue.column ?? -1] === tool.column &&
-      ["missing", "ambiguous", "anomaly"].includes(issue.kind));
+function hasUsefulInvestigation(
+  result: CleaningResult,
+  plan: CleaningPlan,
+  tools: NonNullable<CleaningPlan["investigations"]>,
+  results: ReturnType<typeof inspectCleaningTools>,
+  initialEvidence: ReturnType<typeof buildCleaningEvidence>,
+): boolean {
+  const unresolved = result.issues.filter(issue => issueOutcome(issue) === "unresolved" && !issue.kept);
+  const suppliedConditions = new Set(initialEvidence.conditionalMissingness.map(item => `${item.column}:${item.conditionColumn}`));
+  const rowsBySource = new Map(result.rows.map(row => [row.sourceRow, row]));
+  return tools.some((tool, index) => {
+    const outcome = results[index];
+    if (outcome?.status !== "ok") return false;
+    const subjectIssues = unresolved.filter(issue => result.headers[issue.column ?? -1] === tool.column);
+    if (tool.tool === "duplicate_keys") return plan.uniqueness.verified && subjectIssues.some(issue => issue.kind === "duplicate");
+    if (tool.tool === "cross_column_relationship") return (plan.consistencyChecks ?? []).length > 0 && subjectIssues.some(issue => issue.kind === "invalid");
+
+    if (!("groups" in outcome) || !outcome.groups) return false;
+    const conditionColumn = result.headers.indexOf(tool.conditionColumn);
+    const unresolvedGroups = new Set(subjectIssues.filter(issue => issue.kind === "missing" || issue.kind === "ambiguous" || issue.kind === "anomaly")
+      .map(issue => conditionKey(rowsBySource.get(issue.source.row)?.values[conditionColumn])));
+    if (tool.tool === "subgroup_profile") {
+      return outcome.groups.some(group => "label" in group && unresolvedGroups.has(conditionKey(group.label)));
+    }
+    if (tool.tool === "conditional_missingness" && !suppliedConditions.has(`${tool.column}:${tool.conditionColumn}`)) {
+      return outcome.groups.some(group => "value" in group && group.count >= 2 && group.missing / group.count >= 0.95 &&
+        unresolvedGroups.has(conditionKey(group.value)) &&
+        outcome.groups!.some(other => "value" in other && other !== group && other.count >= 5 && other.missing / other.count <= 0.1));
+    }
     return false;
   });
 }
@@ -118,7 +137,7 @@ export async function runCleaningAgent(
       const needsBlankReview = !askedAboutExpectedBlanks && focus.length > 0 &&
         focus.some(item => applied.issues.filter(issue => issue.kind === "missing" && issue.column === applied.headers.indexOf(item.column)).length >= 4);
       if (needsBlankReview) askedAboutExpectedBlanks = true;
-      const useful = selectionChanged || needsBlankReview || toolResults.some(item => item.status === "ok") && hasUsefulInvestigation(applied, plan, pending, initialEvidence);
+      const useful = selectionChanged || needsBlankReview || hasUsefulInvestigation(applied, plan, pending, toolResults, initialEvidence);
       if (!useful || round === 2) break;
       // A third call is useful only when a second, distinct investigation
       // can affect unresolved issues or rejected operations.

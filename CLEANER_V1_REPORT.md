@@ -4,7 +4,7 @@ The local application now supports a complete Arabic-first cleaning journey, wit
 
 ## Checkpoints
 
-Started at `bee73ca19f4f4f9e20f8565dc8a77adc161e94af`. Phase 1 evidence and decision engine landed at `62cb036`. The redesigned workspace landed at `954c888`. The final correctness checkpoint is `eb6445b`, followed by the acceptance and diagnostic checkpoint. These commits are local.
+Started at `bee73ca19f4f4f9e20f8565dc8a77adc161e94af`. Phase 1 evidence and the decision engine landed at `62cb036`. The redesigned workspace landed at `954c888`. Subgroup decisions landed at `eb6445b` and browser acceptance at `c1bc222`. The final follow-up checkpoint records the live subgroup result and the narrower rule for starting another round. These commits are local.
 
 ## Findings and measured quality
 
@@ -20,7 +20,9 @@ The first live equipment plan made both expected spelling/case repairs and left 
 
 The two representative redesigned-browser runs detected 16/16 predefined defects or review-worthy ambiguities, with zero false positives among those recorded findings. They correctly executed 4/5 predefined safe automatic repairs, for 80% coverage and 4/4 observed repair precision. The later fresh maintenance run demonstrates that coverage varies. The model left a valid correction for review rather than changing a distinct label. These measurements apply to two small fixtures and do not establish accuracy on arbitrary workbooks.
 
-Nine external requests were logged. Seven passed server-side plan validation and two failed application schema validation. Measured response latencies in request order were 4.420, 6.475, 5.753, 5.280, 5.212, 3.379, 4.033, 3.482 and 3.941 seconds. The isolated shell client could not decode the response for the 4.033-second call. The browser verified the integrated path. A second shell approach failed before making an external request.
+Ten external requests exhausted the development allowance. Eight passed server-side plan validation and two failed application schema validation. Measured response latencies in request order were 4.420, 6.475, 5.753, 5.280, 5.212, 3.379, 4.033, 3.482, 3.941 and 2.694 seconds. The isolated shell client could not decode the response for the 4.033-second call. The browser verified the integrated path.
+
+The tenth request tested the live second decision with a fixed first plan. Groq returned the correct median treatments. Local approval and verification yielded `12`, `22` and an unresolved Laser blank. The workflow then tried to schedule an investigation beyond the settled recommendations. The one-call verification harness stopped it before dispatch. A regression now checks that a follow-up requires a successful result relevant to an unresolved row and that groups with insufficient observations stay unresolved.
 
 ## Acceptance
 
@@ -29,12 +31,13 @@ Nine external requests were logged. Seven passed server-side plan validation and
 | Real structured AI decisions and local execution | PASS | The audited browser runs applied category repairs and conditional blank decisions. Repeated unverified asset records stayed in the workbook. The confirmed ticket key removed the exact copy and retained the conflicting record. |
 | Ranked evidence and safe missing-value handling | PASS | Full-table conditional association ranks the meaningful status ahead of unrelated columns. The accepted product runs left 11 and 10 expected blanks out of review. Tests reject imputation of an incomplete row, a date, an identifier, and a fractional count. |
 | Typed operations and verification | PASS | Tests cover structural and sparse ingestion, signed Arabic numbers, mixed dates, safe format interpretations, verified reconstruction, conflicting and exact duplicates, subgroup estimates, and cross-column rechecking after edits. Per-plan counts are logged for applied, proposed, preserved and rejected decisions without cell contents. |
-| Adaptive subgroup reasoning in a live second request | NOT TESTED | The integration test sends a model-selected subgroup summary to a second plan, computes different median estimates locally, approves them as one group, and leaves the subgroup without adequate observations unresolved. |
+| Live adaptive subgroup decision | PASS | One live follow-up received evidence from the fixed first plan and proposed both expected estimates. Local verification preserved the under-sampled group. The harness stopped the unnecessary suggested third round before dispatch. |
+| Patched follow-up scheduling | PASS in regression; live rerun NOT TESTED | The targeted regression checks that another round cannot pair an unhelpful investigation with an unrelated successful result or pursue groups for which the findings are already answered. The development allowance is exhausted. |
 | Replay and partial state | PASS | Re-uploading the equipment fixture in English after the Arabic run used zero external calls. Reopened worksheets matched after undo and replay. The rejected-response run showed partial completion with download available. |
 | Workflow, outcome pages, and accessibility | PASS | Authorized synthetic upload opened directly. The stage stepper, all three result views, real preview, conditional recommendations, English/Arabic directions, and narrow viewport were exercised. The browser had reduced motion enabled and correctly suppressed motion in this test. CSS defines the moving indeterminate bar for standard motion preferences. |
-| Visible animated bar with reduced motion disabled | NOT TESTED | The browser session reported an active real stage and requested reduced motion. |
+| Visible animated bar with reduced motion disabled | NOT TESTED | The two browser sessions were used for reproduction and end-to-end acceptance with reduced motion enabled. The component test holds planning open and checks that progress stays indeterminate, names the actual stage, and disappears when the partial result arrives. |
 | Group action, exceptions, undo and actual export | PASS | Browser approval wrote numeric 1.25 and 2.5 from one format interpretation. Undo restored both text values in a separate actual XLSX. The component test covers leaving one duplicate as an exception and undoing the group action. |
-| Final focused tests and Cloudflare build | PASS | 36 focused tests, `bunx tsc --noEmit`, and `bun run build` passed. Existing Vite and TanStack deprecation notices remain. |
+| Final focused tests and Cloudflare build | PASS | 38 focused tests, `bunx tsc --noEmit`, and `bun run build` passed. Existing Vite and TanStack deprecation notices remain. |
 | Public AI on Lovable | BLOCKED | The native server function still restricts requests to same-origin loopback development. Public activation needs enforceable server-side account or demo authorization, durable per-user quotas and rate controls, abuse protection, and the key in Lovable Secrets. |
 
 Limits include selected conventional tables only, up to 5 MB, 20 workbook sheets and 10,000 rows × 50 columns. The default export does not reproduce unrelated sheets or original workbook formatting. Arbitrary reference lookups require a trusted reference that the current workflow does not collect. Ambiguous semantic decisions, unfamiliar structures and unsupported data patterns remain subject to review. Statistical estimates require approval. No files were pushed to GitHub or published.
@@ -49,3 +52,5 @@ For the two committed synthetic fixtures only, set `$env:VITE_CLEANER_SYNTHETIC_
 - Maintenance fixture `scripts/fixtures/maintenance-tickets.csv`. “Maintenance service tickets. Ticket Code is unique and identifies one ticket. Closed On is expected only for closed tickets.”
 
 Check an exported file with `bun scripts/verify-equipment-output.ts "C:\path\equipment-inspections_cleaned.xlsx"` or `bun scripts/cleaner-evaluation.ts "C:\path\maintenance-tickets_cleaned.xlsx"`. Only the two recognized fixture contents and listed descriptions are pre-authorized by synthetic mode. Other files or descriptions still require the normal authorization screen.
+
+Run `bun scripts/verify-cleaner-adaptive.ts` to replay the adaptive fixture without a network call. Adding `--live` to `bun --env-file=.env.local scripts/verify-cleaner-adaptive.ts` substitutes exactly one real request for the second decision. This goal has already used its ten-request limit.

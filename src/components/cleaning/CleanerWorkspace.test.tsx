@@ -57,6 +57,24 @@ it("prevents duplicate planning from repeated clicks", async () => {
   expect(planCleaning).toHaveBeenCalledTimes(1);
 });
 
+it("keeps progress indeterminate on the real detection stage while planning is pending", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof planCleaning>>) => void;
+  vi.mocked(planCleaning).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { container } = render(<LanguageProvider><CleanerWorkspace /></LanguageProvider>);
+  const csv = "City,Amount\nCairo,10\nGiza,20\nAlex,30";
+  const file = new File([csv], "pending.csv", { type: "text/csv" });
+  Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode(csv).buffer });
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole("button", { name: "تنظيف البيانات" }));
+  await waitFor(() => expect(planCleaning).toHaveBeenCalledTimes(1));
+  const progress = screen.getByRole("progressbar", { name: "اكتشاف المشكلات" });
+  expect(progress).not.toHaveAttribute("aria-valuenow");
+  expect(screen.getByText("pending.csv")).toBeInTheDocument();
+  finish({ ok: false, code: "rate_limited" });
+  expect(await screen.findByRole("heading", { name: "اكتمل التنظيف جزئيًا." })).toBeInTheDocument();
+  expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+});
+
 it("makes every remaining issue reachable from review", async () => {
   localStorage.setItem("the-analyst.cleaning-privacy-v1", "accepted");
   const { container } = render(<LanguageProvider><CleanerWorkspace /></LanguageProvider>);

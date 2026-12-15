@@ -224,6 +224,9 @@
 .cleaner-step-mark { display: grid; flex-shrink: 0; place-items: center; inline-size: 1.5rem; block-size: 1.5rem; border-radius: 50%; background: #e8eaee; }
 .cleaner-stepper li[data-state="current"] .cleaner-step-mark { background: #A61E25; color: #fff; }
 .cleaner-stepper li[data-state="done"] .cleaner-step-mark { background: #e7f3eb; color: #215c44; }
+.cleaner-stepper li, .cleaner-step-mark, .cleaner-stage, .cleaner-stage-mark {
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
 .cleaner-progress { position: relative; block-size: .4rem; overflow: hidden; border-radius: 1rem; background: #e9ebef; }
 .cleaner-progress span {
   position: absolute;
@@ -239,6 +242,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .cleaner-progress span { animation: none; inset-inline-start: 31%; }
+  .cleaner-stepper li, .cleaner-step-mark, .cleaner-stage, .cleaner-stage-mark { transition: none; }
 }
 .cleaner-upload-accent { border-block-start: 3px solid #A61E25; }
 .cleaner-result-header { border-inline-start: 3px solid #A61E25; }

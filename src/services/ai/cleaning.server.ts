@@ -34,6 +34,11 @@ export async function requestCleaningPlan(language: Language, evidence: Record<s
   try { requireLocalDemo(); }
   catch { console.warn("cleaner_access", operationId, "local_access_restricted"); throw new Error("LOCAL_ACCESS_RESTRICTED"); }
   const requestIndex = claimPlanCall(operationId);
+  return generateCleaningPlan(language, evidence, operationId, requestIndex);
+}
+
+// Also used by the local synthetic verification script.
+export async function generateCleaningPlan(language: Language, evidence: Record<string, unknown>, operationId: string, requestIndex: number): Promise<CleaningPlan> {
   console.info("cleaner_plan_start", operationId, requestIndex, JSON.stringify(evidence).length);
   const provider = new GroqInsightProvider<Record<string, unknown>, CleaningPlan>();
   const plan = await provider.generateInsights({
