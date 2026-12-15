@@ -31,5 +31,21 @@
 
 ## Next checks
 
-- Verify the updated real application workflow with one bounded run, inspect only safe server diagnostics, and reopen the downloaded workbook.
-- Run the final production build, update the final V1 report, and perform a requirement audit. Do not push or publish.
+- Completed. Local implementation checkpoints: `59924cc` (diagnosis and baseline fixes), `7ee81b8` (bounded decisions and evaluation), `ade57b5` (reviewed-outcome labels), and `30f009e` (persistent result header and repair examples). No push or publication.
+
+## Milestones C–H — final verification
+
+- A final application-level AI plan on the logistics regression workbook returned HTTP 200 in 6.552 seconds. The app completed with 243 found / 58 fixed / 185 for review and retained 485 business rows. The actual download reopened as one `Cleaned data` sheet with 486 rows including headers, 14 columns, 813 date cells, and 1,929 number cells; the preview showed the business headers, not the prior processing log.
+- A fresh independent maintenance-ticket CSV was defined before testing: 23 input records, 10 expected blank closure dates, one genuinely missing closure date, one invalid calendar date, one exact duplicate, one conflicting duplicate, two category variants, and a distinct but similar zone. Deterministic baseline: 14 found / 0 fixed / 14 for review.
+- The first live AI plan for this fixture returned HTTP 200 in 4.462 seconds and produced 16 found / 3 fixed / 13 for review. It made the expected three repairs but missed the 10 expected blanks. The downloaded XLSX reopened with one business sheet, 22 data rows, correct types, and all 15 independently defined value/preservation checks passing. This run is **not** counted as perfect issue classification.
+- An explicit fresh plan returned HTTP 200 in 3.594 seconds and classified the 10 expected blanks; the UI showed 6 found / 3 fixed / 3 for review. This proves that independent model generations can vary. Re-uploading the same fixture with the same context inside the session replayed the accepted plan and yielded the identical 6 / 3 / 3 result without another external request.
+- The agent now offers validated date-order and numeric-separator decisions, with automatic execution only when full-column evidence is strong; otherwise it proposes review. It also prevents identifier copying and fractional statistical proposals for integer columns. Duplicate review can compare rows and explicitly exclude a record with undo. Severely incomplete records count once while their missing cells remain individually editable. The UI has separate compact result/review views and an indeterminate processing indicator.
+- External AI usage for this task: six requests total. Four returned HTTP 200 with validated plans; one optional follow-up returned 429; an earlier first-run `invalid_request` was a provider-side client rejection (the bounded request was below the local 32,768-byte preflight cap). Exact earlier provider rejection details were not retained. Successful measured latencies: 6.645, 6.552, 4.462, and 3.594 seconds.
+- Final `bunx tsc --noEmit` passed, 28 focused cleaning/UI tests passed, and `bun run build` passed with the Cloudflare module preset. The build emitted existing deprecation and Vite configuration warnings only.
+
+## Remaining limits
+
+- Fresh AI generations can disagree on optional/conditional missingness; accepted plans are stable only within the browser session cache. The model's semantic decision is not proof of correctness.
+- The logistics regression workbook has no owner answer key available to this task, so its exact repair accuracy cannot be claimed. The independent fixture had no incorrect exported value in 15 checked properties, but the first AI plan had 10 false-positive missing issues.
+- Statistical estimation is review-only. Group-specific statistical estimates, automatic reference lookup, complex workbook layouts, and stronger contextual anomaly decisions remain limited.
+- Production AI is intentionally disabled by the loopback-only guard until Lovable has enforceable user authorization, quota/rate controls, and abuse protection. The secret remains server-side. No push or deployment occurred.
