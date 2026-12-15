@@ -78,6 +78,7 @@ export async function runCleaningAgent(
   const profiled = cleanTable(session.workbook, initial, options);
   const fallback = applyVerifiedKey(profiled, session, context, options);
   const initialEvidence = buildCleaningEvidence(session, fallback, context);
+  let activeEvidence = initialEvidence;
   let current = prepareRecordReview(fallback);
   let currentCandidate = initial;
   let currentPlan: CleaningPlan | undefined;
@@ -121,7 +122,12 @@ export async function runCleaningAgent(
       if (!verification.ok) throw new Error("VERIFICATION_FAILED");
       current = applied; currentPlan = plan;
       onPlanAccepted?.(evidence, response.plan);
-      const pending = (response.plan.investigations ?? []).filter(tool => {
+      if (selectionChanged) {
+        activeEvidence = buildCleaningEvidence(session, base, context);
+        usedTools.clear();
+        askedAboutExpectedBlanks = false;
+      }
+      const pending = (plan.investigations ?? []).filter(tool => {
         const key = `${tool.tool}:${tool.column}:${tool.conditionColumn}`;
         if (usedTools.has(key)) return false;
         usedTools.add(key);
@@ -129,7 +135,7 @@ export async function runCleaningAgent(
       });
       const toolResults = inspectCleaningTools(applied, pending);
       currentCandidate = candidate;
-      const focus = (selectionChanged ? [] : initialEvidence.conditionalMissingness).filter(item => {
+      const focus = (selectionChanged ? [] : activeEvidence.conditionalMissingness).filter(item => {
         const addressed = new Set((plan.missingRules ?? []).filter(rule =>
           rule.column === item.column && rule.conditionColumn === item.conditionColumn).map(rule => rule.conditionValue.toLowerCase()));
         return item.expectedBlankCandidates.some(value => !addressed.has(value.toLowerCase()));
@@ -137,21 +143,20 @@ export async function runCleaningAgent(
       const needsBlankReview = !askedAboutExpectedBlanks && focus.length > 0 &&
         focus.some(item => applied.issues.filter(issue => issue.kind === "missing" && issue.column === applied.headers.indexOf(item.column)).length >= 4);
       if (needsBlankReview) askedAboutExpectedBlanks = true;
-      const useful = selectionChanged || needsBlankReview || hasUsefulInvestigation(applied, plan, pending, toolResults, initialEvidence);
+      const useful = selectionChanged || needsBlankReview || hasUsefulInvestigation(applied, plan, pending, toolResults, activeEvidence);
       if (!useful || round === 2) break;
       // A third call is useful only when a second, distinct investigation
       // can affect unresolved issues or rejected operations.
       if (round === 1 && verification.unresolved === 0) break;
-      const profiledEvidence = selectionChanged ? buildCleaningEvidence(session, applied, context) : initialEvidence;
       evidence = {
-        ...profiledEvidence,
+        ...activeEvidence,
         previousPlan: { selectedTableId: plan.selectedTableId, headerRow: plan.headerRow, columnMeanings: plan.columnMeanings, categoryMappings: plan.categoryMappings, missingRules: plan.missingRules, missingTreatments: plan.missingTreatments, consistencyChecks: plan.consistencyChecks, formatDecisions: plan.formatDecisions },
         toolResults,
         verification,
         ...(needsBlankReview ? { reviewExpectedBlanks: focus } : {}),
       };
       if (new TextEncoder().encode(JSON.stringify(evidence)).length > 18_000) {
-        evidence = { ...profiledEvidence, toolResults: toolResults.slice(0, 2), verification,
+        evidence = { ...activeEvidence, toolResults: toolResults.slice(0, 2), verification,
           ...(needsBlankReview ? { reviewExpectedBlanks: focus } : {}) };
       }
     } catch (error) {

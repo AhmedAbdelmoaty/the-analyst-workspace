@@ -84,6 +84,45 @@ it("replans once after an invalid structured response", async () => {
   expect(result.result.aiStatus).toBe("applied");
 });
 
+it("keeps the selected table profile through a subsequent investigation", async () => {
+  const input: DataWorkbook = { sheets: [...workbook.sheets, { name: "Calibrations", rows: [
+    ["Asset Code", "Check Method", "Calibration Score"],
+    ...Array.from({ length: 5 }, (_, i) => [`A${i}`, "Optical", i + 10]),
+    ...Array.from({ length: 5 }, (_, i) => [`B${i}`, "Manual", i + 20]),
+    ["Ax", "Optical", null], ["Bx", "Manual", null], ["Cx", "Laser", null],
+  ] }] };
+  const options = findTables(input);
+  const initial = options.find(candidate => candidate.sheet === "Shipments")!;
+  const target = options.find(candidate => candidate.sheet === "Calibrations")!;
+  const multiTable = { workbook: input, candidates: [initial, target] };
+  const targetPlan: CleaningPlan = {
+    ...plan, selectedTableId: target.id, headerRow: target.headerRow,
+    columnMeanings: [], missingRules: [],
+    uniqueness: { column: "", verified: false, reason: "" },
+  };
+  const requests: Record<string, unknown>[] = [];
+  const run = await runCleaningAgent(multiTable, "", async evidence => {
+    requests.push(evidence);
+    if (requests.length === 1) return { ok: true, plan: targetPlan };
+    if (requests.length === 2) return { ok: true, plan: { ...targetPlan, investigations: [{
+      tool: "subgroup_profile", column: "Calibration Score", conditionColumn: "Check Method",
+    }] } };
+    return { ok: true, plan: { ...targetPlan, missingTreatments: [{
+      column: "Calibration Score", method: "median", groupBy: "Check Method", constant: "",
+      reason: "Comparable calibration readings",
+    }] } };
+  });
+  expect(requests).toHaveLength(3);
+  expect(requests.map(evidence => evidence["activeTableId"])).toEqual([initial.id, target.id, target.id]);
+  expect(requests[2]?.["columns"]).toMatchObject([
+    { name: "Asset Code" }, { name: "Check Method" }, { name: "Calibration Score" },
+  ]);
+  expect(requests[2]?.["toolResults"]).toMatchObject([{ tool: "subgroup_profile", status: "ok" }]);
+  expect(run.result.candidate.id).toBe(target.id);
+  expect(run.result.issues.flatMap(issue => issue.proposed === undefined ? [] : [issue.proposed])).toEqual([12, 22]);
+  expect(verifyCleaning(multiTable, run.result).ok).toBe(true);
+});
+
 it("flags a strongly supported date-order exception without changing it", () => {
   const rows = [["Record ID", "Ordered Date", "Delivered Date"], ...Array.from({ length: 10 }, (_, i) => [
     String(i + 1).padStart(3, "0"), "2025-09-01", i === 9 ? "2025-08-31" : "2025-09-02",
