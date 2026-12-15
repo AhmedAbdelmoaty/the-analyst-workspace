@@ -31,7 +31,7 @@
 
 ## Next checks
 
-- Completed. Local implementation checkpoints: `59924cc` (diagnosis and baseline fixes), `7ee81b8` (bounded decisions and evaluation), `ade57b5` (reviewed-outcome labels), and `30f009e` (persistent result header and repair examples). No push or publication.
+- Completed. Local implementation checkpoints: `59924cc` (diagnosis and baseline fixes), `7ee81b8` (bounded decisions and evaluation), `ade57b5` (reviewed-outcome labels), `30f009e` (persistent result header and repair examples), and `6f1f6ce` (safe single-word category variants). No push or publication.
 
 ## Milestones C–H — final verification
 

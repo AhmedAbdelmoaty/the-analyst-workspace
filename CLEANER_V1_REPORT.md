@@ -2,7 +2,7 @@
 
 ## Checkpoints and implementation
 
-- Starting commit: `8d8f86797d2e43b9f89eef696daa64768997659b`. Final implementation checkpoint: `30f009e` (after checkpoints `59924cc`, `7ee81b8`, and `ade57b5`). These commits are local; nothing was pushed or published.
+- Starting commit: `8d8f86797d2e43b9f89eef696daa64768997659b`. Final implementation checkpoint: `6f1f6ce` (after checkpoints `59924cc`, `7ee81b8`, `ade57b5`, and `30f009e`). These commits are local; nothing was pushed or published.
 - Preserved React, TypeScript, TanStack Start, Bun, the Lovable Cloudflare build, Groq GPT-OSS 120B, local XLSX/CSV parsing, Arabic-first localization, and the existing private analytics code. The visible product remains Upload → Clean → Download.
 - One structured AI planner chooses supported tables, semantics, category mappings, conditional missingness, reviewable statistical treatments, consistency checks, investigations, and bounded format interpretations. Deterministic code validates and executes decisions, verifies source references and changes, and exports only the cleaned business sheet. It never executes generated code.
 - Repaired conditional blank validation, date parsing, independent duplicate groups, integer-safe recommendations, per-cell category review counts, and suspicious outlier classification. Added explicit duplicate exclusion with undo, separate compact results/review views, a repair summary, and a real indeterminate processing state.
