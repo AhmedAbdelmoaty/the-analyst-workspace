@@ -119,13 +119,18 @@ export function cleanTable(workbook: DataWorkbook, candidate: TableCandidate, op
   const sheet = workbook.sheets[candidate.sheetIndex];
   if (!sheet) throw new Error("INVALID_SHEET_REFERENCE");
   const header = candidate.headerRow === null ? null : sheet.rows[candidate.headerRow - 1];
-  const seenHeaders = new Map<string, number>();
-  const headers = candidate.columns.map((c, i) => {
-    const raw = String(header?.[c] ?? "").trim();
+  const sourceNames = candidate.columns.map(c => String(header?.[c] ?? "").trim());
+  const reservedHeaders = new Set(sourceNames.filter(Boolean).map(name => name.toLowerCase()));
+  const usedHeaders = new Set<string>();
+  const headers = sourceNames.map((raw, i) => {
     const base = raw || `Column ${i + 1}`;
-    const key = base.toLocaleLowerCase();
-    const count = (seenHeaders.get(key) ?? 0) + 1; seenHeaders.set(key, count);
-    return count === 1 ? base : `${base} (${count})`;
+    let name = base;
+    let suffix = 2;
+    while (usedHeaders.has(name.toLowerCase()) || ((!raw || name !== base) && reservedHeaders.has(name.toLowerCase()))) {
+      name = `${base} (${suffix++})`;
+    }
+    usedHeaders.add(name.toLowerCase());
+    return name;
   });
   const issues: QualityIssue[] = [], changes: Change[] = [], exclusions: CleaningResult["exclusions"] = [];
   for (let rowNo = 1; rowNo < (candidate.headerRow ?? candidate.firstDataRow); rowNo++) {

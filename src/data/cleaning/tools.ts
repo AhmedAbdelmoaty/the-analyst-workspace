@@ -96,6 +96,10 @@ export function verifyCleaning(session: CleaningSession, result: CleaningResult)
     changed.set(key, change.after);
   }
   if (!original || result.headers.length !== result.columns.length || result.rows.some(row => row.values.length !== result.headers.length)) errors.push("shape");
+  const names = result.headers.map(header => header.trim().toLowerCase());
+  if (names.some(name => !name) || new Set(names).size !== names.length ||
+      result.columns.some((column, index) => column.name !== result.headers[index] ||
+        column.sourceColumn !== result.candidate.columns[index]! + 1)) errors.push("column_integrity");
   const sources = new Set<number>();
   for (const row of result.rows) {
     if (sources.has(row.sourceRow) || row.sourceRow < result.candidate.firstDataRow || row.sourceRow > result.candidate.lastDataRow) errors.push("row_reference");
@@ -103,11 +107,9 @@ export function verifyCleaning(session: CleaningSession, result: CleaningResult)
     for (let i = 0; i < row.values.length; i++) {
       const value = row.values[i];
       if (typeof value === "number" && !Number.isFinite(value) || value instanceof Date && !Number.isFinite(value.getTime())) errors.push("invalid_value");
-      const before = original?.rows[row.sourceRow - 1]?.[result.candidate.columns[i]!] ?? null;
-      const same = before instanceof Date && value instanceof Date ? before.getTime() === value.getTime() : before === value;
-      const recorded = changed.get(`${row.sourceRow}:${result.columns[i]!.sourceColumn}`);
-      const matchesChange = recorded instanceof Date && value instanceof Date ? recorded.getTime() === value.getTime() : recorded === value;
-      if (!same && !matchesChange) errors.push("untracked_change");
+      const key = `${row.sourceRow}:${result.columns[i]?.sourceColumn}`;
+      const expected = changed.has(key) ? changed.get(key) : original?.rows[row.sourceRow - 1]?.[result.candidate.columns[i]!] ?? null;
+      if (!sameCell(expected, value)) errors.push(changed.has(key) ? "unapplied_change" : "untracked_change");
     }
   }
   const removed = result.exclusions.filter(item => ["verified_duplicate_key_and_record", "user_approved_duplicate", "user_approved_incomplete"].includes(item.reason));

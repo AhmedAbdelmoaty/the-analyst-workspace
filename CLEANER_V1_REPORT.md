@@ -4,7 +4,7 @@ The local application now supports a complete Arabic-first cleaning journey, wit
 
 ## Checkpoints
 
-Started at `bee73ca19f4f4f9e20f8565dc8a77adc161e94af`. Phase 1 evidence and the decision engine landed at `62cb036`. The redesigned workspace landed at `954c888`. Subgroup decisions landed at `eb6445b` and browser acceptance at `c1bc222`. Checkpoint `637d810` records the live subgroup result and the narrower rule for starting another round. The commit containing this report update carries the multi-sheet evidence fix. These commits are local.
+Started at `bee73ca19f4f4f9e20f8565dc8a77adc161e94af`. Phase 1 evidence and the decision engine landed at `62cb036`. The redesigned workspace landed at `954c888`. Subgroup decisions landed at `eb6445b` and browser acceptance at `c1bc222`. Checkpoint `637d810` records the live subgroup result and the narrower rule for starting another round. Checkpoint `e2a77cf` carries the multi-sheet evidence fix. The commit containing this report update verifies unique headers and actual application of recorded repairs. These commits are local.
 
 ## Findings and measured quality
 
@@ -38,7 +38,8 @@ The tenth request tested the live second decision with a fixed first plan. Groq 
 | Workflow, outcome pages, and accessibility | PASS | Authorized synthetic upload opened directly. The stage stepper, all three result views, real preview, conditional recommendations, English/Arabic directions, and narrow viewport were exercised. The browser had reduced motion enabled and correctly suppressed motion in this test. CSS defines the moving indeterminate bar for standard motion preferences. |
 | Visible animated bar with reduced motion disabled | NOT TESTED | The two browser sessions were used for reproduction and end-to-end acceptance with reduced motion enabled. The component test holds planning open and checks that progress stays indeterminate, names the actual stage, and disappears when the partial result arrives. |
 | Group action, exceptions, undo and actual export | PASS | Browser approval wrote numeric 1.25 and 2.5 from one format interpretation. Undo restored both text values in a separate actual XLSX. The component test covers leaving one duplicate as an exception and undoing the group action. |
-| Final focused tests and Cloudflare build | PASS | 39 focused tests, `bunx tsc --noEmit`, and `bun run build` passed. Existing Vite and TanStack deprecation notices remain. |
+| Unique headers and actual repair execution | PASS | A reopened and re-ingested workbook kept all values in their source columns when generated names collided with existing numbered labels. A negative test verifies that a recorded repair must appear in the actual cleaned cell. |
+| Final focused tests and Cloudflare build | PASS | 41 focused tests, `bunx tsc --noEmit`, and `bun run build` passed. Existing Vite and TanStack deprecation notices remain. |
 | Public AI on Lovable | BLOCKED | The native server function still restricts requests to same-origin loopback development. Public activation needs enforceable server-side account or demo authorization, durable per-user quotas and rate controls, abuse protection, and the key in Lovable Secrets. |
 
 Limits include selected conventional tables only, up to 5 MB, 20 workbook sheets and 10,000 rows × 50 columns. The default export does not reproduce unrelated sheets or original workbook formatting. Arbitrary reference lookups require a trusted reference that the current workflow does not collect. Ambiguous semantic decisions, unfamiliar structures and unsupported data patterns remain subject to review. Statistical estimates require approval. No files were pushed to GitHub or published.

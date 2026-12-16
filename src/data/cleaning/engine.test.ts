@@ -7,6 +7,48 @@ import { findTables } from "./ingest";
 import { verifyCleaning } from "./tools";
 
 describe("cleaning known-result fixtures", () => {
+  it("keeps literal headers distinct from generated labels through export and re-upload", async () => {
+    const rows = [
+      ["Asset Code", "Score", "score", "Score (2)", null, "Column 5", "Column 5 (2)"],
+      ["001", 11, 12, 13, 14, 15, 16],
+      ["002", 21, 22, 23, 24, 25, 26],
+      ["003", 31, 32, 33, 34, 35, 36],
+    ];
+    const workbook: DataWorkbook = { sheets: [{ name: "Calibrations", rows }] };
+    const candidates = findTables(workbook);
+    expect(candidates[0]?.headerRow).toBe(1);
+    const result = cleanTable(workbook, candidates[0]!);
+    const headers = ["Asset Code", "Score", "score (3)", "Score (2)", "Column 5 (3)", "Column 5", "Column 5 (2)"];
+    expect(result.headers).toEqual(headers);
+    expect(result.changes.filter(change => change.method === "header_name").map(change => change.source.column)).toEqual([3, 5]);
+    expect(verifyCleaning({ workbook, candidates }, result).ok).toBe(true);
+    const blob = await exportCleanedXlsx(result);
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(blob);
+    });
+    const [reopened] = await readExcelFile(buffer);
+    expect(reopened?.data).toEqual([headers, ...rows.slice(1)]);
+    const uploaded = { sheets: [{ name: reopened!.sheet, rows: reopened!.data }] };
+    expect(cleanTable(uploaded, findTables(uploaded)[0]!).headers).toEqual(headers);
+  });
+
+  it("rejects a reported repair missing from the actual cleaned cells", () => {
+    const workbook: DataWorkbook = { sheets: [{ name: "Calibration", rows: [
+      ["Asset Code", "Score"], ["001", "12"], ["002", 20], ["003", 24],
+    ] }] };
+    const candidates = findTables(workbook);
+    const result = cleanTable(workbook, candidates[0]!);
+    expect(result.rows[0]?.values[1]).toBe(12);
+    expect(verifyCleaning({ workbook, candidates }, result).ok).toBe(true);
+    const rows = [{ ...result.rows[0]!, values: ["001", "12"] }, ...result.rows.slice(1)];
+    expect(verifyCleaning({ workbook, candidates }, { ...result, rows })).toMatchObject({
+      ok: false, errors: ["unapplied_change"],
+    });
+  });
+
   it("selects the raw sales table, reconstructs a verified total, preserves identifiers and reopens XLSX", async () => {
     const workbook: DataWorkbook = { sheets: [
       { name: "Report", rows: [["Monthly report", null], ["Metric", "Value"], ["Revenue", 900]] },
